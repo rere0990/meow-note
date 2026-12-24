@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f7f8f5"><meta name="description" content="단어와 문장을 기록하고 복습하는 나만의 영어 암기 수첩">
+<title>MEOW NOTE — 나의 영어 암기장</title>
+<link rel="icon" type="image/png" href="assets/app-icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/app-icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MEOW NOTE">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="preload" as="image" href="assets/cat.webp">
+<style>
+  #launch-screen{position:fixed;inset:0;z-index:10000;display:grid;place-items:center;background:#fbfbfb;color:#20231e;padding:env(safe-area-inset-top) 24px env(safe-area-inset-bottom);font-family:"DM Serif Display",Georgia,serif}
+  #launch-screen[hidden]{display:none}
+  .launch-brand{display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center}
+  .launch-brand img{display:block;width:min(184px,60vw);height:min(184px,60vw);object-fit:contain}
+  .launch-brand span{font-size:24px;font-weight:400;letter-spacing:.035em;line-height:1.2}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Lora:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard-dynamic-subset.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="launch-screen" role="status" aria-label="MEOW NOTE 열리는 중">
+  <div class="launch-brand"><img id="launch-cat" src="assets/cat.webp" alt="" width="184" height="184"><span>MEOW NOTE</span></div>
+</div>
+<noscript><style>#launch-screen{display:none}</style></noscript>
+<script>
+  (function(){
+    const screen=document.getElementById('launch-screen');
+    const cat=document.getElementById('launch-cat');
+    const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const mode=Math.random()<0.5?'walk':'tail';
+    screen.dataset.motion=reduced?'still':mode;
+    let done=false;
+    let scheduled=false;
+    function dismiss(){if(done)return;done=true;screen.hidden=true;const app=document.getElementById('app');if(app)app.inert=false;}
+    function advance(ms){if(scheduled||done)return;scheduled=true;setTimeout(dismiss,ms);}
+    document.addEventListener('DOMContentLoaded',function(){
+      const app=document.getElementById('app');if(app&&!done)app.inert=true;
+      if(done)return;
+      if(reduced){advance(600);return;}
+      cat.addEventListener('load',function(){advance(1500);},{once:true});
+      cat.addEventListener('error',function(){cat.src='assets/cat.webp';advance(850);},{once:true});
+      cat.src='assets/launch-'+mode+'.gif';
+    },{once:true});
+    // Always restore the notebook, even if the animated asset takes too long.
+    setTimeout(dismiss,3500);
+    window.addEventListener('pageshow',function(e){if(e.persisted)dismiss();});
+  })();
+</script>
+<div id="app" class="app">
+  <header class="mast"><button id="brand" class="brand" data-nav="book"><img src="assets/cat.webp" alt="">MEOW NOTE</button><button class="icon-button" data-nav="settings" aria-label="설정"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.2 2.2m9.8 9.8 2.2 2.2m0-14.2-2.2 2.2m-9.8 9.8-2.2 2.2"/></svg></button></header>
+  <main id="main"></main>
+  <nav id="nav" class="bottom" aria-label="주요 메뉴"></nav>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body></html>
