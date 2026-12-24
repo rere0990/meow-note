@@ -18,3 +18,24 @@ main{flex:1;padding:12px 22px 110px;background:var(--page)}.heading{display:flex
 .sentence-speaker{display:flex;justify-content:flex-end;margin-top:5px}
 .sentence-speaker .speaker-button{width:44px;height:44px;flex-basis:44px}
 @media(max-width:360px){.book-cell{gap:4px}.speaker-button{width:34px;height:40px;flex-basis:34px}.speaker-button svg{width:20px;height:20px}}
+.book-grid .book-row {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.book-grid .book-cell {
+  gap: 4px;
+  padding-inline: 5px;
+}
+.book-grid .book-cell a {
+  font-size: 14.5px;
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-wrap: normal;
+  scrollbar-width: none;
+}
+.book-grid .speaker-button {
+  width: 34px;
+  flex-basis: 34px;
+}
+.book-grid input {
+  margin: 0;
+}
