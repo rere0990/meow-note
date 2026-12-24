@@ -31,7 +31,7 @@ function tabs(){return '<div class="segment" role="group" aria-label="기록 종
 function heading(title,sub='',extra=''){return '<div class="heading"><div><h1>'+title+'</h1>'+(sub?'<p>'+sub+'</p>':'')+'</div>'+extra+'</div>';}
 function renderNav(){navEl.innerHTML=Object.keys(PAGE_NAMES).map(k=>'<button class="nav-btn '+(k===page?'active':'')+'" data-nav="'+k+'" '+(k===page?'aria-current="page"':'')+'>'+image(NAV_IMG[k])+'<span>'+PAGE_NAMES[k]+'</span></button>').join('');}
 function stop(){if(timer!==null){clearInterval(timer);timer=null;}if('speechSynthesis'in window)window.speechSynthesis.cancel();}
-function navigate(p){stop();page=p;quiz=null;if(p==='add'){editId=null;photo='';}render();window.scrollTo({top:0,behavior:'instant'});}
+function navigate(p){stop();page=p;quiz=null;if(p==='add'){editId=null;photo='';resetRegistration();}render();window.scrollTo({top:0,behavior:'instant'});}
 function render(){app.dataset.nav=page;app.dataset.qmode=quiz?.mode??'';renderNav();if(page==='book')renderBook();else if(page==='add')renderAdd();else if(page==='search')renderSearch();else if(page==='quiz')renderQuiz();else if(page==='calendar')renderCalendar();else renderSettings();}
 function flap(side,label){return '<button class="flap '+side+'" data-cover="'+side+'" aria-label="'+(side==='left'?'영어':'한국어 뜻')+' 열기">'+image('cat')+'<strong>'+label+'</strong><small>열기</small></button>';}
 function controls(){return '<div class="cover-controls">'+['left','right'].map((s,i)=>'<button data-cover="'+s+'" aria-pressed="'+cover[s]+'" class="'+(cover[s]?'closed':'')+'">'+(i?'뜻':'영어')+' '+(cover[s]?'열기':'덮기')+'</button>').join('')+'</div>';}
@@ -45,7 +45,159 @@ if(all.some(x=>x.sample))text+='<p class="subtext" style="margin:14px 0 0">예�
 text+='<p class="subtext" style="margin-top:12px">영어를 누르면 네이버 영어사전이 열려요.</p>';
 main.innerHTML=text;
 }
-function renderAdd(){let x=editId?find(editId):null;main.innerHTML=heading(x?'표현 수정':'새로운 표현','')+'<div class="form-intro">'+image('add')+'<p>'+(x?'기록을 다시 정리해요.':'오늘 배운 영어를 기록해요.')+'</p></div>'+tabs()+'<form id="entry-form" class="form"><div class="field"><label for="en">영어</label><textarea id="en" name="en" rows="'+(type==='word'?1:3)+'" placeholder="'+(type==='word'?'영단어 또는 숙어':'영어 문장')+'" required>'+esc(x?.en)+'</textarea><a id="lookup" class="lookup" href="'+dict(x?.en||'')+'" target="_blank" rel="noopener noreferrer">네이버 영어사전 검색</a></div><div class="field"><label for="ko">한국어 뜻</label><textarea id="ko" name="ko" rows="2" placeholder="뜻 또는 해석" required>'+esc(x?.ko)+'</textarea></div><div class="field"><label for="pron">발음 <span class="optional">(선택)</span></label><input id="pron" name="pron" placeholder="발음기호 또는 읽는 법" value="'+esc(x?.pron)+'"></div><div class="field"><label for="memo">메모 <span class="optional">(선택)</span></label><textarea id="memo" name="memo" rows="2" placeholder="예문, 문법, 헷갈리는 표현">'+esc(x?.memo)+'</textarea></div><div class="field"><label for="photo">사진 <span class="optional">(선택)</span></label><div class="attach"><input type="file" id="photo" accept="image/*"></div><div id="photo-preview">'+((photo||x?.photo)?'<img class="attached" src="'+esc(photo||x.photo)+'" alt="첨부 사진"><button type="button" class="quiet" data-photo-remove>사진 삭제</button>':'')+'</div></div><button class="control primary wide" type="submit">'+(x?'수정 저장':'수첩에 기록하기')+'</button>'+(x?'<button type="button" class="control danger" data-delete="'+x.id+'">표현 삭제</button>':'')+'</form>';}
+function renderDirectAdd(){let x=editId?find(editId):null;main.innerHTML=heading(x?'표현 수정':'새로운 표현','')+(x?'':addModeTabs())+'<div class="form-intro">'+image('add')+'<p>'+(x?'기록을 다시 정리해요.':'오늘 배운 영어를 기록해요.')+'</p></div>'+tabs()+'<form id="entry-form" class="form"><div class="field"><label for="en">영어</label><textarea id="en" name="en" rows="'+(type==='word'?1:3)+'" placeholder="'+(type==='word'?'영단어 또는 숙어':'영어 문장')+'" required>'+esc(x?.en)+'</textarea><a id="lookup" class="lookup" href="'+dict(x?.en||'')+'" target="_blank" rel="noopener noreferrer">네이버 영어사전 검색</a></div><div class="field"><label for="ko">한국어 뜻</label><textarea id="ko" name="ko" rows="2" placeholder="뜻 또는 해석" required>'+esc(x?.ko)+'</textarea></div><div class="field"><label for="pron">발음 <span class="optional">(선택)</span></label><input id="pron" name="pron" placeholder="발음기호 또는 읽는 법" value="'+esc(x?.pron)+'"></div><div class="field"><label for="memo">메모 <span class="optional">(선택)</span></label><textarea id="memo" name="memo" rows="2" placeholder="예문, 문법, 헷갈리는 표현">'+esc(x?.memo)+'</textarea></div><div class="field"><label for="photo">사진 <span class="optional">(선택)</span></label><div class="attach"><input type="file" id="photo" accept="image/*"></div><div id="photo-preview">'+((photo||x?.photo)?'<img class="attached" src="'+esc(photo||x.photo)+'" alt="첨부 사진"><button type="button" class="quiet" data-photo-remove>사진 삭제</button>':'')+'</div></div><button class="control primary wide" type="submit">'+(x?'수정 저장':'수첩에 기록하기')+'</button>'+(x?'<button type="button" class="control danger" data-delete="'+x.id+'">표현 삭제</button>':'')+'</form>';}
+let addMode='direct',directDraft={},batchRows=[],bulkText='',ocrText='',ocrImage='',ocrStatus='',ocrBusy=false,ocrGeneration=0,ocrLoad=null;
+let splitMode='lines';
+const MAX_BATCH=200;
+function resetRegistration(){
+  addMode='direct';directDraft={};batchRows=[];bulkText='';ocrText='';ocrStatus='';ocrBusy=false;ocrGeneration++;
+  if(ocrImage)URL.revokeObjectURL(ocrImage);ocrImage='';splitMode=type==='sentence'?'sentences':'lines';
+}
+function addModeTabs(){return '<div class="register-modes" role="group" aria-label="등록 방식">'+[['direct','직접 입력'],['ocr','사진 인식'],['bulk','일괄 등록']].map(([k,label])=>'<button type="button" data-add-mode="'+k+'" aria-pressed="'+(k===addMode)+'" class="'+(k===addMode?'active':'')+'">'+label+'</button>').join('')+'</div>';}
+function rememberDirect(){const f=$('#entry-form');if(f&&!editId)directDraft=Object.fromEntries(new FormData(f));}
+function setAddMode(m){if(!['direct','ocr','bulk'].includes(m)||m===addMode)return;if(addMode==='direct')rememberDirect();addMode=m;batchRows=[];splitMode=m==='ocr'&&type==='sentence'?'sentences':'lines';renderAdd();}
+function renderAdd(){if(editId||addMode==='direct'){renderDirectAdd();if(!editId)for(const k of ['en','ko','pron','memo'])if($('#'+k))$('#'+k).value=directDraft[k]??'';if($('#lookup')&&$('#en'))$('#lookup').href=dict($('#en').value);return;}renderBatchAdd();}
+function renderBatchAdd(){
+  const o=addMode==='ocr',text=o?ocrText:bulkText;
+  let html=heading(o?'사진으로 등록':'일괄 등록','')+addModeTabs()+tabs();
+  html+='<div class="batch-intro">'+image(o?'search':'book')+'<p>'+(o?'영어 교재나 노트 사진에서 글자를 인식해요.':'영어와 뜻을 여러 줄 입력하거나 CSV 파일을 불러오세요.')+'</p></div>';
+  if(o)html+='<div class="batch-panel"><div class="batch-photo-actions"><label class="control">사진 촬영<input type="file" id="ocr-camera" accept="image/*" capture="environment" '+(ocrBusy?'disabled':'')+'></label><label class="control">사진 선택<input type="file" id="ocr-gallery" accept="image/*" '+(ocrBusy?'disabled':'')+'></label></div>'+(ocrImage?'<img class="ocr-preview" alt="인식할 원본 사진" src="'+esc(ocrImage)+'">':'')+'<p id="ocr-status" class="tiny" role="status" aria-live="polite">'+esc(ocrStatus||'인쇄된 영어에 가장 잘 맞아요. 처음에는 인식 데이터를 내려받아요.')+'</p></div>';
+  else html+='<div class="batch-file"><label class="control">CSV · 텍스트 파일 불러오기<input type="file" id="batch-file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain"></label><p class="tiny">엑셀에서 복사한 영어 / 한국어 두 열도 붙여넣을 수 있어요.</p></div>';
+  html+='<div class="field batch-source"><label for="batch-source">'+(o?'인식된 영어 (수정 가능)':'영어 및 한국어 뜻')+'</label><textarea id="batch-source" rows="6" maxlength="50000" placeholder="'+esc(o?'사진을 선택하면 인식된 텍스트가 여기에 표시돼요.':'passionate — 열정적인\nconfident — 자신감 있는\ncreative — 창의적인')+'">'+esc(text)+'</textarea><label for="batch-split">분리 방식</label><select id="batch-split"><option value="lines" '+(splitMode==='lines'?'selected':'')+'>한 줄에 하나씩</option><option value="sentences" '+(splitMode==='sentences'?'selected':'')+'>문장 부호 기준 (영어 문단)</option></select><button type="button" class="control primary wide" data-batch-preview '+(ocrBusy&&o?'disabled':'')+'>등록할 표현 확인</button></div><div id="batch-review"></div>';
+  main.innerHTML=html;
+  renderBatchReview();
+}
+function parseDelimited(s,sep){
+  const rows=[];let row=[],cell='',quoted=false;
+  s=String(s).replace(/^\uFEFF/,'');
+  for(let i=0;i<s.length;i++){let c=s[i];
+    if(quoted){if(c==='"'&&s[i+1]==='"'){cell+='"';i++;}else if(c==='"')quoted=false;else cell+=c;}
+    else if(c==='"'&&cell==='')quoted=true;
+    else if(c===sep){row.push(cell);cell='';}
+    else if(c==='\n'||c==='\r'){if(c==='\r'&&s[i+1]==='\n')i++;row.push(cell);if(row.some(v=>v.trim()))rows.push(row);row=[];cell='';}
+    else cell+=c;
+  }
+  row.push(cell);if(row.some(v=>v.trim()))rows.push(row);return rows;
+}
+function normalizeBatchType(s,fallback){const x=String(s||'').trim().toLowerCase();return /^(sentence|문장)$/.test(x)?'sentence':/^(word|단어)$/.test(x)?'word':fallback;}
+function makeBatchRow(en,ko='',t=type,pron='',memo=''){return {en:String(en||'').trim(),ko:String(ko||'').trim(),type:normalizeBatchType(t,type),pron:String(pron||'').trim(),memo:String(memo||'').trim(),selected:true};}
+function parseTable(rows){
+  if(!rows.length)return [];
+  const k=rows[0].map(x=>x.trim().toLowerCase());
+  const enIdx=k.findIndex(x=>['영어','영단어','english','en','word','sentence','문장'].includes(x)),koIdx=k.findIndex(x=>['뜻','한국어','한국어 뜻','korean','ko','meaning','translation','해석'].includes(x));
+  if(enIdx>=0&&koIdx>=0){
+    const tIdx=k.findIndex(x=>['종류','type'].includes(x)),pIdx=k.findIndex(x=>['발음','pron','pronunciation'].includes(x)),mIdx=k.findIndex(x=>['메모','memo','note'].includes(x));
+    return rows.slice(1).map(r=>makeBatchRow(r[enIdx],r[koIdx],r[tIdx],r[pIdx],r[mIdx])).filter(r=>r.en);
+  }
+  return rows.map(r=>makeBatchRow(r[0],r[1]||'',type,r[2]||'',r[3]||'')).filter(r=>r.en);
+}
+function parseBatchText(s,split=splitMode){
+  s=String(s||'').replace(/^\uFEFF/,'').trim();if(!s)return [];
+  if(s.includes('\t'))return parseTable(parseDelimited(s,'\t'));
+  if(/^(?:종류,)?(?:영어|영단어|english|en|word),/i.test(s.replace(/"/g,'')))return parseTable(parseDelimited(s,','));
+  if(split==='sentences'&&!/(?:\s[—–|]\s|\t)/.test(s)){
+    const joined=s.replace(/\s*\n+\s*/g,' ').trim();
+    let sentences;try{sentences=Array.from(new Intl.Segmenter('en',{granularity:'sentence'}).segment(joined),x=>x.segment);}catch{sentences=joined.match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)/g)||[joined];}
+    return sentences.map(v=>makeBatchRow(v,'','sentence')).filter(r=>r.en);
+  }
+  return s.split(/\r?\n/).map(line=>{
+    line=line.trim();if(!line)return null;
+    const m=line.match(/^(.*?)\s+(?:—|–|\||-|:)\s+(.*)$/)||line.match(/^(.*?)\s*\|\s*(.*)$/);
+    return m?makeBatchRow(m[1],m[2]):makeBatchRow(line);
+  }).filter(r=>r&&r.en);
+}
+function batchKey(r){return r.type+'\u0000'+r.en.trim().toLowerCase().replace(/\s+/g,' ')+'\u0000'+r.ko.trim().replace(/\s+/g,' ');}
+function batchSummary(){
+  const existing=new Set(data.entries.map(batchKey)),seen=new Set();let valid=0,missing=0,dupes=0,selected=0;
+  return {rows:batchRows.map(row=>{
+    const ready=!!(row.en.trim()&&row.ko.trim()),key=ready?batchKey(row):'',duplicate=ready&&(existing.has(key)||seen.has(key));
+    if(row.selected){selected++;if(!ready)missing++;else if(duplicate)dupes++;else{valid++;seen.add(key);}}
+    return {ready,duplicate};
+  }),get valid(){return valid;},get missing(){return missing;},get dupes(){return dupes;},get selected(){return selected;}};
+}
+function renderBatchReview(){
+  const area=$('#batch-review');if(!area)return;
+  if(!batchRows.length){area.innerHTML='';return;}
+  area.innerHTML='<div class="batch-list-heading"><h2>등록할 표현 '+batchRows.length+'개</h2><button type="button" class="quiet" data-batch-select="all">전체 선택</button><button type="button" class="quiet" data-batch-select="none">해제</button></div><p class="tiny" id="batch-summary" aria-live="polite"></p><div class="batch-rows">'+batchRows.map((r,i)=>'<div class="batch-row" data-batch-card="'+i+'"><div class="batch-row-top"><label class="line-check"><input type="checkbox" data-batch-index="'+i+'" data-batch-field="selected" '+(r.selected?'checked':'')+'> 선택</label><select data-batch-index="'+i+'" data-batch-field="type" aria-label="'+(i+1)+'번 종류"><option value="word" '+(r.type==='word'?'selected':'')+'>단어</option><option value="sentence" '+(r.type==='sentence'?'selected':'')+'>문장</option></select><a class="lookup" data-batch-dict="'+i+'" href="'+dict(r.en)+'" target="_blank" rel="noopener noreferrer">사전 검색</a></div><label class="batch-label">영어<textarea rows="'+(r.type==='sentence'?2:1)+'" data-batch-index="'+i+'" data-batch-field="en" placeholder="영어" maxlength="5000">'+esc(r.en)+'</textarea></label><label class="batch-label">한국어 뜻<textarea rows="2" data-batch-index="'+i+'" data-batch-field="ko" placeholder="뜻 또는 해석을 입력" maxlength="5000">'+esc(r.ko)+'</textarea></label><small class="batch-row-status" id="batch-msg-'+i+'"></small></div>').join('')+'</div><div class="batch-save"><button type="button" class="control primary wide" data-batch-save>등록하기</button></div>';
+  refreshBatchStatus();
+}
+function refreshBatchStatus(){
+  const summary=$('#batch-summary'),button=$('[data-batch-save]');if(!summary||!button)return;
+  const s=batchSummary();
+  summary.textContent='등록 가능 '+s.valid+'개'+(s.missing?' · 필수 입력 '+s.missing+'개':'')+(s.dupes?' · 중복 제외 '+s.dupes+'개':'');
+  batchRows.forEach((r,i)=>{const msg=$('#batch-msg-'+i),info=s.rows[i];if(msg)msg.textContent=!r.selected?'등록 제외':info.duplicate?'이미 있는 표현 · 건너뜀':!info.ready?'영어와 뜻을 입력해 주세요.':'';const link=$('[data-batch-dict="'+i+'"]');if(link)link.href=dict(r.en);});
+  button.disabled=!s.valid||!!s.missing;button.textContent=s.valid+'개 일괄 등록';
+}
+function prepareBatch(rows){if(rows.length>MAX_BATCH){toast('한 번에 최대 '+MAX_BATCH+'개까지 등록할 수 있어요.');rows=rows.slice(0,MAX_BATCH);}batchRows=rows;if(!rows.length)toast('등록할 내용을 입력해 주세요.');renderBatchReview();}
+function commitBatch(){
+  const s=batchSummary();if(!s.valid||s.missing)return;
+  const fresh=batchRows.filter((r,i)=>r.selected&&s.rows[i].ready&&!s.rows[i].duplicate).map(r=>({id:uid(),type:r.type,en:r.en.trim(),ko:r.ko.trim(),pron:r.pron||'',memo:r.memo||'',photo:'',date:today(),done:false,sample:false}));
+  if(!fresh.length)return;const before=data.entries;data.entries=before.concat(fresh);if(!save()){data.entries=before;return;}
+  type=fresh[0].type;bookPage=Math.max(0,Math.ceil(entries().length/(type==='word'?8:1))-1);cover={left:false,right:false};resetRegistration();navigate('book');toast(fresh.length+'개 표현을 등록했어요!');
+}
+function handleBatchEdit(t){if(!t.dataset.batchField)return false;const i=Number(t.dataset.batchIndex),r=batchRows[i];if(!r)return true;const k=t.dataset.batchField;if(k==='selected')r.selected=t.checked;else if(k==='type')r.type=normalizeBatchType(t.value,type);else if(k==='en'||k==='ko')r[k]=t.value;refreshBatchStatus();return true;}
+async function importBatchFile(f){if(!f)return;if(f.size>2*1024*1024){toast('2MB 이하의 CSV 또는 텍스트 파일을 선택해 주세요.');return;}try{const content=await f.text();if(page!=='add'||addMode!=='bulk')return;bulkText=content.slice(0,50000);$('#batch-source').value=bulkText;let rows=/\.csv$/i.test(f.name)?parseTable(parseDelimited(content,',')):/\.tsv$/i.test(f.name)?parseTable(parseDelimited(content,'\t')):parseBatchText(content);prepareBatch(rows);}catch{toast('파일을 읽지 못했어요.');}}
+function setOcrStatus(s){ocrStatus=s;if(page==='add'&&addMode==='ocr'&&$('#ocr-status'))$('#ocr-status').textContent=s;}
+function getOcrEngine(){
+  if(window.Tesseract?.createWorker)return Promise.resolve(window.Tesseract);
+  if(ocrLoad)return ocrLoad;
+  ocrLoad=new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';script.async=true;const timeout=setTimeout(()=>{script.remove();reject(Error('OCR script timeout'));},25000);script.onload=()=>{clearTimeout(timeout);window.Tesseract?.createWorker?resolve(window.Tesseract):reject(Error('OCR unavailable'));};script.onerror=()=>{clearTimeout(timeout);script.remove();reject(Error('OCR network failure'));};document.head.append(script);}).catch(e=>{ocrLoad=null;throw e;});return ocrLoad;
+}
+async function scanPhoto(file){
+  if(!file||ocrBusy)return;
+  if(file.type&&!file.type.startsWith('image/')){toast('이미지 파일을 선택해 주세요.');return;}
+  if(file.size>20*1024*1024){toast('20MB 이하의 사진을 선택해 주세요.');return;}
+  const gen=++ocrGeneration;ocrBusy=true;ocrText='';batchRows=[];
+  if(ocrImage)URL.revokeObjectURL(ocrImage);ocrImage=URL.createObjectURL(file);
+  setOcrStatus('글자 인식을 준비하고 있어요…');renderBatchAdd();
+  let worker,timeout;
+  try{
+    const engine=await getOcrEngine();if(gen!==ocrGeneration)return;
+    const starting=engine.createWorker('eng',1,{logger:m=>{if(gen!==ocrGeneration)return;if(m.status==='recognizing text')setOcrStatus('영어 글자 인식 중 '+Math.round((m.progress||0)*100)+'%');else setOcrStatus('인식 데이터 준비 중…');}});
+    let abandoned=false;starting.then(w=>{if(abandoned)w.terminate().catch(()=>{});},()=>{});try{worker=await Promise.race([starting,new Promise((_,reject)=>{timeout=setTimeout(()=>{abandoned=true;reject(Error('OCR initialization timeout'));},90000);})]);}finally{clearTimeout(timeout);}
+    if(gen!==ocrGeneration)return;
+    const recognition=worker.recognize(file);
+    const result=await Promise.race([recognition,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('OCR timeout')),120000);})]);
+    if(gen!==ocrGeneration)return;
+    ocrText=String(result.data.text||'').trim().slice(0,50000);
+    setOcrStatus(ocrText?'인식 완료! 글자를 확인하고 필요한 표현을 골라 주세요.':'영어 텍스트를 찾지 못했어요. 밝고 선명한 사진으로 다시 시도해 주세요.');
+  }catch(e){if(gen===ocrGeneration)setOcrStatus('사진 인식을 완료하지 못했어요. 인터넷 연결과 사진 형식을 확인하거나 사진 속 영어를 직접 입력해 주세요.');}
+  finally{clearTimeout(timeout);if(worker)try{await worker.terminate();}catch{}if(gen===ocrGeneration){ocrBusy=false;if(page==='add'&&addMode==='ocr')renderBatchAdd();}}
+}
+function installRegistrationStyles(){
+ const style=document.createElement('style');style.textContent=`
+.register-modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:0 0 15px;background:#fff9;padding:4px;border-radius:9px;border:1px solid #26364b22}
+.register-modes button{font-size:.84rem;min-height:43px;font-weight:500;border-radius:6px;white-space:nowrap;padding:6px 2px}
+.register-modes button.active{background:#253c5b;color:white}
+.batch-intro{display:flex;align-items:center;gap:8px;margin:8px 0 15px}
+.batch-intro img{width:42px;height:42px;flex:none}
+.batch-intro p{line-height:1.5;font-size:.86rem;color:#414c5c}
+.batch-panel,.batch-file{background:#ffffffb5;border:1px solid #6b778650;border-radius:9px;padding:13px;display:grid;gap:10px;margin-bottom:16px}
+.batch-photo-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.batch-photo-actions label,.batch-file label{cursor:pointer;position:relative;overflow:hidden;background:white}
+.batch-photo-actions input,.batch-file input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.batch-photo-actions label:focus-within,.batch-file label:focus-within{outline:2px solid #526336;outline-offset:2px}
+.ocr-preview{width:100%;max-height:230px;object-fit:contain;display:block;background:white;border-radius:6px}
+.batch-source{margin-bottom:20px}
+.batch-source textarea{min-height:128px;line-height:1.5}
+.batch-list-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+.batch-list-heading h2{margin-right:auto}
+.batch-list-heading button{min-height:36px;padding:5px}
+.batch-rows{display:grid;gap:9px;margin-top:12px}
+.batch-row{border:1px solid #72809255;background:white;border-radius:9px;padding:11px;display:grid;gap:8px}
+.batch-row-top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.batch-row-top select{margin-left:auto;border:1px solid #83909b;border-radius:6px;background:white;font-size:.85rem;min-height:38px;padding:4px 5px}
+.batch-row-top a{font-size:.83rem;white-space:nowrap}
+.batch-row .line-check{font-size:.84rem;display:flex;align-items:center}
+.batch-label{display:grid;gap:3px;font-size:.81rem;color:#4d5964}
+.batch-label textarea{border:1px solid #98a3af70;border-radius:6px;padding:8px;resize:vertical;min-height:42px;color:var(--ink);font:inherit;font-size:1rem;background:#fafbfd}
+.batch-label:first-of-type textarea{font-family:var(--sentence);letter-spacing:-.01em}
+.batch-row-status:empty{display:none}
+.batch-row-status{color:#765333;font-size:.8rem}
+.batch-save{padding-top:16px}
+`;document.head.append(style);
+}
+
 function renderSearch(){main.innerHTML=heading('표현 검색','기록한 단어와 문장을 찾아보세요.')+'<div class="searchbar"><input class="searchbox" id="search" value="'+esc(query)+'" placeholder="영어 또는 한국어 뜻" aria-label="검색어"><button class="control" data-clear-search>지우기</button></div><div id="results"></div>';renderResults();}
 function renderResults(){const q=query.trim().toLowerCase(),all=data.entries.filter(x=>(x.en+' '+x.ko+' '+x.memo).toLowerCase().includes(q));$('#results').innerHTML='<p class="tiny">'+all.length+'개 표현</p>'+ (all.length?all.map(x=>'<div class="listitem"><div class="item-main"><small>'+(x.type==='word'?'단어':'문장')+(x.done?' · 암기 완료':'')+(x.sample?' · 예시':'')+'</small><h3>'+anchor(x.en)+'</h3><p>'+esc(x.ko)+'</p>'+(x.pron?'<small>'+esc(x.pron)+'</small>':'')+'</div><button class="edit" data-edit="'+x.id+'">수정</button></div>').join(''):'<div class="empty">'+image('search')+'<p>검색 결과가 없어요.</p></div>');}
 const modes=[['blink','blink','깜빡이 학습','영어와 뜻을 번갈아 보기'],['flash','flash','플래시 카드','뒤집어서 기억 확인'],['choice','choice','객관식','알맞은 뜻을 선택'],['dictation','dictation','받아쓰기','발음을 듣고 영어 쓰기'],['writing','writing','단어 쓰기','뜻을 보고 영어로 쓰기']];
@@ -68,13 +220,13 @@ if(q.checked)html+='<div class="quiz-feedback '+(q.right?'correct':'wrong')+'" r
 const paw=()=>'<span class="paw" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>';
 function renderCalendar(){const first=new Date(year,month,1).getDay(),count=new Date(year,month+1,0).getDate(),ym=year+'-'+String(month+1).padStart(2,'0')+'-';let recorded=d=>data.entries.filter(x=>!x.sample&&x.date===d).length,studied=d=>data.events.filter(e=>e.date===d&&['quiz','review'].includes(e.kind)).reduce((a,e)=>a+e.count,0);main.innerHTML=heading('나의 공부 발자국','공부한 날짜에 작은 발자국이 남아요.')+'<div class="calendar"><div class="month"><button data-month="-1" aria-label="이전 달">‹</button><strong>'+year+'.'+String(month+1).padStart(2,'0')+'</strong><button data-month="1" aria-label="다음 달">›</button></div><div class="days">'+['일','월','화','수','목','금','토'].map(d=>'<span class="weekday">'+d+'</span>').join('')+Array(first).fill('<span></span>').join('')+Array.from({length:count},(_,i)=>{let d=i+1,k=ym+String(d).padStart(2,'0'),marked=recorded(k)||studied(k);return '<button data-date="'+k+'" class="day '+(k===selected?'selected ':'')+(marked?'marked':'')+'" aria-label="'+k+(marked?', 학습 기록 있음':'')+'">'+d+(marked?paw():'')+'</button>';}).join('')+'</div></div><div class="calendar-msg">'+image('calendar')+'<span>기록하거나 퀴즈를 완료하면 발자국을 남겨요.</span></div><div class="day-detail"><h2>'+selected.replaceAll('-','.')+'</h2><p>등록한 표현 '+recorded(selected)+'개</p><p>복습·퀴즈 학습 '+studied(selected)+'개</p>'+data.entries.filter(x=>!x.sample&&x.date===selected).map(x=>'<div class="listitem"><div><h3>'+anchor(x.en)+'</h3><p>'+esc(x.ko)+'</p></div><button class="edit" data-edit="'+x.id+'">수정</button></div>').join('')+'</div>';}
 function renderSettings(){main.innerHTML=heading('설정','나의 학습 데이터를 관리해요.')+'<div class="settings-row"><div><h2>영어 음성</h2><p>발음과 받아쓰기</p></div><select id="lang" class="control"><option value="en-US" '+(data.settings.lang==='en-US'?'selected':'')+'>미국식</option><option value="en-GB" '+(data.settings.lang==='en-GB'?'selected':'')+'>영국식</option></select></div><div class="settings-row"><div><h2>발음 속도</h2><p>브라우저가 지원하는 경우</p></div><select id="rate" class="control">'+[.65,.85,1].map(n=>'<option value="'+n+'" '+(data.settings.rate===n?'selected':'')+'>'+n+'배</option>').join('')+'</select></div><div class="settings-row"><h2>깜빡이 표시 간격</h2><select id="interval" class="control">'+[2,3,5].map(n=>'<option value="'+n+'" '+(data.settings.interval===n?'selected':'')+'>'+n+'초</option>').join('')+'</select></div><div class="section-gap"><h2>백업 및 복원</h2><p class="subtext" style="margin:8px 0 13px">기록은 현재 기기의 브라우저에 저장돼요. 다른 기기로 옮기거나 브라우저 데이터를 삭제하기 전 백업해 주세요.</p><div class="settings-list"><button class="control primary" data-backup>JSON 백업 다운로드</button><button class="control" data-csv>CSV 단어·문장 다운로드</button><label class="field"><span>백업 파일 복원</span><input id="restore" type="file" accept=".json,application/json"></label><button class="control danger" data-clear-samples>예시 표현 삭제</button></div></div><div class="section-gap"><p class="tiny">MEOW NOTE · 개인용 영어 암기장</p></div>';}
-function edit(id){let x=find(id);if(!x)return;stop();page='add';quiz=null;type=x.type;editId=id;photo=x.photo||'';render();window.scrollTo(0,0);}
+function edit(id){let x=find(id);if(!x)return;stop();page='add';quiz=null;type=x.type;resetRegistration();editId=id;photo=x.photo||'';render();window.scrollTo(0,0);}
 function download(name,body,mime){let a=document.createElement('a'),u=URL.createObjectURL(new Blob([body],{type:mime}));a.href=u;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);}
 function csvCell(x){return '"'+String(x??'').replace(/"/g,'""')+'"';}
-document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b)return;let d=b.dataset;if(d.speakEntry){const x=find(d.speakEntry);if(x)speak(x.en);return;}if(d.nav){navigate(d.nav);return;}if(d.type){type=d.type;bookPage=0;cover={left:false,right:true};if(page==='add'&&!editId){let f=$('#entry-form');if(f){const v=Object.fromEntries(new FormData(f));render();for(const k of ['en','ko','pron','memo'])if($('#'+k))$('#'+k).value=v[k]??'';return;}}render();return;}if(d.cover){cover[d.cover]=!cover[d.cover];renderBook();return;}if(d.pg){bookPage+=Number(d.pg);renderBook();return;}if(d.edit){edit(d.edit);return;}if(d.delete){let x=find(d.delete);if(x&&confirm('이 표현을 삭제할까요?')){data.entries=data.entries.filter(z=>z.id!==x.id);save();navigate('search');toast('삭제했어요.');}return;}if('clearSearch'in d){query='';renderSearch();return;}if('photoRemove'in d){photo='';$('#photo-preview').innerHTML='';return;}if(d.quiz){startQuiz(d.quiz);return;}if(d.option!==undefined){checkQuiz(d.option);return;}if(d.q&&quiz){let q=quiz,x=qCurrent();if(d.q==='back'){stop();quiz=null;render();return;}if(d.q==='retry'){startQuiz(q.mode,q.miss.map(find).filter(Boolean));return;}if(d.q==='flip'){q.flipped=!q.flipped;renderQuiz();return;}if(d.q==='direction'){q.reverse=!q.reverse;q.flipped=false;renderQuiz();return;}if(d.q==='speak'&&x){speak(x.en);return;}if(d.q==='known'){nextQuiz(true);return;}if(d.q==='miss'){nextQuiz(false);return;}if(d.q==='next'){nextQuiz();return;}if(d.q==='graded'){nextQuiz(q.right);return;}if(d.q==='auto'){if(timer!==null){stop();renderQuiz();}else{timer=setInterval(()=>{if(!quiz||quiz.mode!=='blink'){stop();return;}if(!quiz.flipped){quiz.flipped=true;renderQuiz();}else nextQuiz();},Number(data.settings.interval)*1000);renderQuiz();}return;}}
+document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b)return;let d=b.dataset;if(d.speakEntry){const x=find(d.speakEntry);if(x)speak(x.en);return;}if(d.nav){navigate(d.nav);return;}if(d.addMode){setAddMode(d.addMode);return;}if('batchPreview'in d){prepareBatch(parseBatchText(addMode==='ocr'?ocrText:bulkText));return;}if(d.batchSelect){batchRows.forEach(r=>r.selected=d.batchSelect==='all');renderBatchReview();return;}if('batchSave'in d){commitBatch();return;}if(d.type){type=d.type;if(page==='add'&&addMode!=='direct'&&!editId){splitMode=addMode==='ocr'&&type==='sentence'?'sentences':'lines';batchRows=[];renderAdd();return;}bookPage=0;cover={left:false,right:true};if(page==='add'&&!editId){let f=$('#entry-form');if(f){const v=Object.fromEntries(new FormData(f));render();for(const k of ['en','ko','pron','memo'])if($('#'+k))$('#'+k).value=v[k]??'';return;}}render();return;}if(d.cover){cover[d.cover]=!cover[d.cover];renderBook();return;}if(d.pg){bookPage+=Number(d.pg);renderBook();return;}if(d.edit){edit(d.edit);return;}if(d.delete){let x=find(d.delete);if(x&&confirm('이 표현을 삭제할까요?')){data.entries=data.entries.filter(z=>z.id!==x.id);save();navigate('search');toast('삭제했어요.');}return;}if('clearSearch'in d){query='';renderSearch();return;}if('photoRemove'in d){photo='';$('#photo-preview').innerHTML='';return;}if(d.quiz){startQuiz(d.quiz);return;}if(d.option!==undefined){checkQuiz(d.option);return;}if(d.q&&quiz){let q=quiz,x=qCurrent();if(d.q==='back'){stop();quiz=null;render();return;}if(d.q==='retry'){startQuiz(q.mode,q.miss.map(find).filter(Boolean));return;}if(d.q==='flip'){q.flipped=!q.flipped;renderQuiz();return;}if(d.q==='direction'){q.reverse=!q.reverse;q.flipped=false;renderQuiz();return;}if(d.q==='speak'&&x){speak(x.en);return;}if(d.q==='known'){nextQuiz(true);return;}if(d.q==='miss'){nextQuiz(false);return;}if(d.q==='next'){nextQuiz();return;}if(d.q==='graded'){nextQuiz(q.right);return;}if(d.q==='auto'){if(timer!==null){stop();renderQuiz();}else{timer=setInterval(()=>{if(!quiz||quiz.mode!=='blink'){stop();return;}if(!quiz.flipped){quiz.flipped=true;renderQuiz();}else nextQuiz();},Number(data.settings.interval)*1000);renderQuiz();}return;}}
 if(d.month){let date=new Date(year,month+Number(d.month),1);year=date.getFullYear();month=date.getMonth();selected=dayKey(date);renderCalendar();return;}if(d.date){selected=d.date;renderCalendar();return;}if('backup'in d){download('meow-note-'+today()+'.json',JSON.stringify(data,null,2),'application/json');return;}if('csv'in d){let rows=[['종류','영어','한국어','발음','메모','날짜','암기 완료'],...data.entries.map(x=>[x.type,x.en,x.ko,x.pron,x.memo,x.date,x.done?'Y':'N'])];download('meow-note-'+today()+'.csv','\ufeff'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n'),'text/csv;charset=utf-8');return;}if('clearSamples'in d&&confirm('예시 표현만 삭제할까요? 직접 등록한 표현은 유지됩니다.')){data.entries=data.entries.filter(x=>!x.sample);save();toast('예시 표현을 삭제했어요.');renderSettings();}});
-document.addEventListener('input',e=>{if(e.target.id==='search'){query=e.target.value;renderResults();}if(e.target.id==='en')$('#lookup').href=dict(e.target.value);if(e.target.name==='answer'&&quiz)quiz.answer=e.target.value;});
-document.addEventListener('change',async e=>{let t=e.target;if(t.dataset.done){let x=find(t.dataset.done);if(x){x.done=t.checked;if(t.checked)log('review',1);else save();renderBook();}return;}if(t.id==='scope'){scope=t.value;return;}if(t.id==='lang'||t.id==='rate'||t.id==='interval'){data.settings[t.id]=t.id==='lang'?t.value:Number(t.value);save();return;}if(t.id==='photo'&&t.files?.[0]){let f=t.files[0];if(!f.type.startsWith('image/')){toast('이미지 파일을 선택해 주세요.');return;}if(f.size>1.5*1024*1024){toast('1.5MB 이하 이미지를 선택해 주세요.');t.value='';return;}let reader=new FileReader();reader.onload=()=>{photo=String(reader.result);$('#photo-preview').innerHTML='<img class="attached" src="'+esc(photo)+'" alt="첨부 사진"><button type="button" class="quiet" data-photo-remove>사진 삭제</button>';};reader.readAsDataURL(f);return;}if(t.id==='restore'&&t.files?.[0]){try{let obj=JSON.parse(await t.files[0].text());if(!Array.isArray(obj.entries)||!obj.entries.every(x=>typeof x.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(x.id)&&typeof x.en==='string'&&typeof x.ko==='string'&&['word','sentence'].includes(x.type))||!Array.isArray(obj.events))throw Error('invalid');if(!confirm('현재 데이터를 이 백업으로 교체할까요?'))return;data={...data,entries:obj.entries.map(x=>({id:x.id,type:x.type,en:x.en,ko:x.ko,pron:String(x.pron||''),memo:String(x.memo||''),date:/^\d{4}-\d{2}-\d{2}$/.test(x.date)?x.date:today(),done:!!x.done,sample:!!x.sample,photo:typeof x.photo==='string'&&/^data:image\/(png|jpeg|webp|gif);base64,/.test(x.photo)?x.photo:''})),events:obj.events.filter(x=>x&&/^\d{4}-\d{2}-\d{2}$/.test(x.date)&&typeof x.kind==='string'&&Number.isFinite(x.count)),settings:{rate:[.65,.85,1].includes(obj.settings?.rate)?obj.settings.rate:.85,lang:obj.settings?.lang==='en-GB'?'en-GB':'en-US',interval:[2,3,5].includes(obj.settings?.interval)?obj.settings.interval:3}};if(save()){toast('복원했어요.');navigate('book');}}catch{toast('올바른 MEOW NOTE 백업 파일을 선택해 주세요.');}}});
+document.addEventListener('input',e=>{if(handleBatchEdit(e.target))return;if(e.target.id==='batch-source'){if(addMode==='ocr')ocrText=e.target.value;else bulkText=e.target.value;if(batchRows.length){batchRows=[];renderBatchReview();}return;}if(e.target.id==='search'){query=e.target.value;renderResults();}if(e.target.id==='en')$('#lookup').href=dict(e.target.value);if(e.target.name==='answer'&&quiz)quiz.answer=e.target.value;});
+document.addEventListener('change',async e=>{let t=e.target;if(handleBatchEdit(t))return;if(t.id==='batch-split'){splitMode=t.value;if(batchRows.length){batchRows=[];renderBatchReview();}return;}if(t.id==='batch-file'){await importBatchFile(t.files?.[0]);return;}if(t.id==='ocr-camera'||t.id==='ocr-gallery'){await scanPhoto(t.files?.[0]);return;}if(t.dataset.done){let x=find(t.dataset.done);if(x){x.done=t.checked;if(t.checked)log('review',1);else save();renderBook();}return;}if(t.id==='scope'){scope=t.value;return;}if(t.id==='lang'||t.id==='rate'||t.id==='interval'){data.settings[t.id]=t.id==='lang'?t.value:Number(t.value);save();return;}if(t.id==='photo'&&t.files?.[0]){let f=t.files[0];if(!f.type.startsWith('image/')){toast('이미지 파일을 선택해 주세요.');return;}if(f.size>1.5*1024*1024){toast('1.5MB 이하 이미지를 선택해 주세요.');t.value='';return;}let reader=new FileReader();reader.onload=()=>{photo=String(reader.result);$('#photo-preview').innerHTML='<img class="attached" src="'+esc(photo)+'" alt="첨부 사진"><button type="button" class="quiet" data-photo-remove>사진 삭제</button>';};reader.readAsDataURL(f);return;}if(t.id==='restore'&&t.files?.[0]){try{let obj=JSON.parse(await t.files[0].text());if(!Array.isArray(obj.entries)||!obj.entries.every(x=>typeof x.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(x.id)&&typeof x.en==='string'&&typeof x.ko==='string'&&['word','sentence'].includes(x.type))||!Array.isArray(obj.events))throw Error('invalid');if(!confirm('현재 데이터를 이 백업으로 교체할까요?'))return;data={...data,entries:obj.entries.map(x=>({id:x.id,type:x.type,en:x.en,ko:x.ko,pron:String(x.pron||''),memo:String(x.memo||''),date:/^\d{4}-\d{2}-\d{2}$/.test(x.date)?x.date:today(),done:!!x.done,sample:!!x.sample,photo:typeof x.photo==='string'&&/^data:image\/(png|jpeg|webp|gif);base64,/.test(x.photo)?x.photo:''})),events:obj.events.filter(x=>x&&/^\d{4}-\d{2}-\d{2}$/.test(x.date)&&typeof x.kind==='string'&&Number.isFinite(x.count)),settings:{rate:[.65,.85,1].includes(obj.settings?.rate)?obj.settings.rate:.85,lang:obj.settings?.lang==='en-GB'?'en-GB':'en-US',interval:[2,3,5].includes(obj.settings?.interval)?obj.settings.interval:3}};if(save()){toast('복원했어요.');navigate('book');}}catch{toast('올바른 MEOW NOTE 백업 파일을 선택해 주세요.');}}});
 document.addEventListener('submit',e=>{if(e.target.id==='quiz-form'){e.preventDefault();if(quiz?.answer.trim())checkQuiz(quiz.answer.trim());return;}if(e.target.id!=='entry-form')return;e.preventDefault();let f=Object.fromEntries(new FormData(e.target)),en=String(f.en).trim(),ko=String(f.ko).trim();if(!en||!ko)return;let x=editId?find(editId):null;let next={id:x?.id??uid(),type,en,ko,pron:String(f.pron||'').trim(),memo:String(f.memo||'').trim(),photo,date:x?.date??today(),done:x?.done??false,sample:false};if(x)data.entries=data.entries.map(z=>z.id===x.id?next:z);else data.entries.push(next);if(!save()){return;}bookPage=Math.max(0,Math.ceil(entries().length/(type==='word'?8:1))-1);cover={left:false,right:false};navigate('book');toast(x?'수정 내용을 저장했어요.':'수첩에 기록했어요!');});
-save();render();
+installRegistrationStyles();save();render();
 })();
