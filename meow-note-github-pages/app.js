@@ -22,6 +22,7 @@ let data={entries:initial,events:[],settings:{rate:.85,lang:'en-US',interval:3}}
 try{const raw=localStorage.getItem(STORE);if(raw){const d=JSON.parse(raw);if(Array.isArray(d.entries)&&Array.isArray(d.events))data={...data,...d,settings:{...data.settings,...d.settings}};}}catch{}
 let page='book',type='word',bookPage=0,cover={left:false,right:true},query='',scope='all',editId=null,photo='',quiz=null,timer=null,month=new Date().getMonth(),year=new Date().getFullYear(),selected=today();
 let toastTimer;
+let calendarView='calendar',statsRange='all';
 /* MEOW NOTE: per-account local cache and optimistic per-record cloud sync.
    Supabase only receives data after sign-in; guest records require an explicit import. */
 const CLOUD_URL='https://xzwvqgsbyfzxggsmjgns.supabase.co';
@@ -247,34 +248,77 @@ function posOptions(x){const val=storedPos(x);return '<option value="auto" '+(va
 function posBadges(x){const codes=posCodes(x);return codes.length?'<span class="pos-badges">'+codes.map(k=>'<span class="verb-tag pos-'+k+'" title="'+POS_LABELS[k][1]+'" aria-label="'+POS_LABELS[k][1]+'">'+POS_LABELS[k][0]+'</span>').join('')+'</span>':'';}
 function posHint(x){const codes=posCodes(x);return codes.length?codes.map(k=>POS_LABELS[k][1]).join(' · '):storedPos(x)==='none'?'표시 안 함':'내장 목록에서 확인되지 않음 · 사전에서 확인해 주세요.';}
 
-const GRAMMAR_ROLES=['주어','동사','목적어','보어','수식어','투명인간'];
+const GRAMMAR_ROLES=['주어','동사','목적어','보어','수식어','투명인간','간접목적어','직접목적어','목적보어'];
 const grammarRoleCode=r=>GRAMMAR_ROLES.indexOf(r);
-const GRAMMAR_ROLE_RE='주어|동사|목적어|보어|수식어|투명인간';
+const GRAMMAR_ALIASES={
+ '주어':'주어','주':'주어','S':'주어',
+ '동사':'동사','자동사':'동사','타동사':'동사','상태동사':'동사','연결동사':'동사','be동사':'동사','동':'동사','자':'동사','타':'동사','V':'동사',
+ '목적어':'목적어','목':'목적어','O':'목적어',
+ '보어':'보어','주격보어':'보어','주어보어':'보어','주보':'보어','보':'보어','C':'보어','SC':'보어',
+ '수식어':'수식어','투명인간':'투명인간',
+ '간접목적어':'간접목적어','간목':'간접목적어','IO':'간접목적어',
+ '직접목적어':'직접목적어','직목':'직접목적어','DO':'직접목적어',
+ '목적보어':'목적보어','목적격보어':'목적보어','목적어보어':'목적보어','형용사목적보어':'목적보어','명사목적보어':'목적보어','목보':'목적보어','OC':'목적보어'
+};
+const GRAMMAR_ROLE_RE=Object.keys(GRAMMAR_ALIASES).sort((a,b)=>b.length-a.length).map(k=>Array.from(k).join('\\s*')).join('|');
+const canonicalGrammarRole=s=>GRAMMAR_ALIASES[String(s||'').replace(/\s+/g,'')]||'';
+function grammarForm(s){const m=String(s||'').match(/([1-5])\s*형식|\bV\s*([1-5])\b/i);return m?.[1]||m?.[2]||'';}
 const normalizeTransparentRoles=s=>String(s).replace(/투\s*명\s*인\s*간/g,'투명인간').replace(/(?:부사(?:구|절)?|전치사(?:구)?|수식어)\s*[(（]\s*투명인간\s*[)）]/g,'투명인간').replace(/투명인간\s*[(（]\s*(?:부사(?:구|절)?|전치사(?:구)?|수식어)\s*[)）]/g,'투명인간');
+function explicitVerbRole(s){const r=String(s||'').replace(/\s+/g,'');return ['자동사','자'].includes(r)?'자동사':['타동사','타'].includes(r)?'타동사':'';}
+function grammarLine(line,previous=''){
+ line=normalizeTransparentRoles(line).trim();
+ const rolePattern=new RegExp('^('+GRAMMAR_ROLE_RE+')$');
+ let m=line.match(rolePattern);
+ if(m)return previous?{role:canonicalGrammarRole(m[1]),phrase:previous,verbKind:explicitVerbRole(m[1])}:null;
+ m=line.match(new RegExp('^('+GRAMMAR_ROLE_RE+')\\s*[:：=–—-]\\s*(.+)$'));
+ if(m)return {role:canonicalGrammarRole(m[1]),phrase:m[2],verbKind:explicitVerbRole(m[1])};
+ m=line.match(new RegExp('^(.+?)\\s*[:：=–—-]\\s*('+GRAMMAR_ROLE_RE+')$'));
+ if(m)return {role:canonicalGrammarRole(m[2]),phrase:m[1],verbKind:explicitVerbRole(m[2])};
+ m=line.match(new RegExp('^(.+?)\\s+('+GRAMMAR_ROLE_RE+')$'));
+ if(m)return {role:canonicalGrammarRole(m[2]),phrase:m[1],verbKind:explicitVerbRole(m[2])};
+ return null;
+}
 function grammarParts(x){
  const source=String(x?.grammar||''), sentence=x?.type==='sentence'?x.en:x?.exampleEn;
  if(!source||!sentence)return [];
  const norm=s=>String(s).toLowerCase().replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim();
  const sent=norm(sentence);
  const out=[],seen=new Set();
- function add(role,phrase){
+ function add(role,phrase,verbKind){
    phrase=String(phrase||'').trim().replace(/^[-•▪●\s]+|[;|\s]+$/g,'').replace(/^["“]|["”]$/g,'');
    const p=norm(phrase);if(!GRAMMAR_ROLES.includes(role)||!/[a-z]/i.test(p)||!sent.includes(p)||!sent.split(/\s+/).some((_,i,a)=>a.slice(i).join(' ').replace(/^[^a-z]+/,'').startsWith(p)&&(a.slice(i).join(' ').replace(/^[^a-z]+/,'').length===p.length||/[^a-z]/.test(a.slice(i).join(' ').replace(/^[^a-z]+/,'')[p.length])))||seen.has(p))return;
-   seen.add(p);out.push({role,phrase});
+   seen.add(p);out.push({role,phrase,...(verbKind?{verbKind}:{})});
  }
  const rows=normalizeTransparentRoles(source).split(/[\n;|]+/).map(s=>s.trim()).filter(Boolean);
  for(let i=0;i<rows.length;i++){
-   let line=rows[i],m=line.match(new RegExp('^('+GRAMMAR_ROLE_RE+')\\s*[:：=–—-]\\s*(.+)$'));if(m){add(m[1],m[2]);continue;}
-   m=line.match(new RegExp('^(.+?)\\s*[:：=–—-]\\s*('+GRAMMAR_ROLE_RE+')$'));if(m){add(m[2],m[1]);continue;}
-   m=line.match(new RegExp('^(.+?)\\s+('+GRAMMAR_ROLE_RE+')$'));if(m){add(m[2],m[1]);continue;}
-   m=line.match(new RegExp('^('+GRAMMAR_ROLE_RE+')$'));if(m){if(rows[i-1])add(m[1],rows[i-1]);}
+   const parsed=grammarLine(rows[i],rows[i-1]);
+   if(parsed)add(parsed.role,parsed.phrase,parsed.verbKind);
  }
  return out.sort((a,b)=>sent.indexOf(norm(a.phrase))-sent.indexOf(norm(b.phrase)));
 }
 function grammarChips(parts){return '<div class="grammar-chips">'+parts.map(p=>'<span class="grammar-chip role-'+grammarRoleCode(p.role)+'"><b>'+esc(p.phrase)+'</b><small>'+p.role+'</small></span>').join('')+'</div>';}
-function grammarPanel(x,hideable=false){if(!x.grammar)return '';const parts=grammarParts(x),form=String(x.grammar).match(/([1-5])\s*형식/);return '<details class="grammar-panel"><summary>문장 구조 분석'+(hideable?' · 열기':'')+'</summary>'+(parts.length?grammarChips(parts):'<p class="tiny">역할과 영어 구를 확인해 수정하면 색상으로 구분할 수 있어요.</p>')+(form?'<small class="grammar-form">'+form[1]+'형식'+(parts.some(p=>p.role==='투명인간')?' + 투명인간':'')+'</small>':'')+'<div class="grammar-legend">'+GRAMMAR_ROLES.map((r,i)=>'<span class="role-'+i+'">'+r+'</span>').join('')+'</div><details class="grammar-raw"><summary>저장된 원문</summary><p>'+esc(x.grammar)+'</p></details></details>';}
-function grammarInput(x){return '<div class="field"><label for="grammar">문장 구조 분석 (선택)</label><textarea id="grammar" name="grammar" rows="5" placeholder="주어: My sister\n동사: cleans\n목적어: her room\n투명인간: carefully\n투명인간: every Sunday.">'+esc(x?.grammar)+'</textarea><p class="tiny">한 줄에 역할: 영어 구로 입력하세요. 문장 뼈대에서 생략 가능한 부사·전치사구 등은 투명인간, 그 외 수식어는 수식어로 표시할 수 있어요.</p><div id="grammar-preview"></div></div>';}
-function grammarPreview(){const f=$('#entry-form');if(!f||!$('#grammar-preview'))return;const d=Object.fromEntries(new FormData(f));const parts=grammarParts({...d,type});$('#grammar-preview').innerHTML=parts.length?grammarChips(parts):'';}
+function grammarPanel(x,hideable=false){
+ if(!x.grammar)return '';
+ const parts=grammarParts(x),form=grammarForm(x.grammar),core=parts.filter(p=>p.role==='주어'||p.role==='동사'),hasCore=core.some(p=>p.role==='주어')&&core.some(p=>p.role==='동사');
+ return '<details class="grammar-panel"><summary>문장 구조 분석'+(hideable?' · 열기':'')+'</summary>'+
+ (hasCore?'<button type="button" class="grammar-sv-toggle" data-sv-toggle aria-pressed="false">주어·동사만 보기</button>':'')+
+ '<div class="grammar-full">'+(parts.length?grammarChips(parts):'<p class="tiny">역할과 영어 구를 확인해 수정하면 색상으로 구분할 수 있어요.</p>')+(form?'<small class="grammar-form">'+form+'형식'+(parts.some(p=>p.role==='투명인간')?' + 투명인간':'')+'</small>':'')+'<div class="grammar-legend">'+GRAMMAR_ROLES.map((r,i)=>'<span class="role-'+i+'">'+r+'</span>').join('')+'</div></div>'+
+ (hasCore?'<div class="grammar-sv" hidden>'+grammarChips(core)+'<p class="tiny">주어·동사만 확인하는 연습이에요. 목적어와 보어도 문장에 필수일 수 있어요.</p></div>':'')+
+ '<details class="grammar-raw"><summary>저장된 원문</summary><p>'+esc(x.grammar)+'</p></details></details>';
+}
+function updateGrammarForm(source,form){
+ const text=String(source||'');if(!/^[1-5]$/.test(String(form)))return text;
+ if(grammarForm(text)===String(form))return text;
+ const explicit=/([1-5])\s*형식|\bV\s*([1-5])\b/i;
+ if(explicit.test(text))return text.replace(explicit,form+'형식');
+ return form+'형식'+(text?'\n'+text:'');
+}
+function grammarFormPicker(source,index){
+ const form=grammarForm(source),batch=Number.isInteger(index)?' data-form-batch="'+index+'"':'';
+ return '<div class="grammar-form-picker" role="group" aria-label="문장 형식 선택">'+['1','2','3','4','5'].map(n=>'<button type="button" data-grammar-form="'+n+'"'+batch+' aria-pressed="'+(form===n)+'" class="'+(form===n?'selected':'')+'">'+n+'형식</button>').join('')+'</div>';
+}
+function grammarInput(x){return '<div class="field"><label for="grammar">문장 구조 분석 (선택)</label>'+grammarFormPicker(x?.grammar)+'<textarea id="grammar" name="grammar" rows="5" placeholder="4형식\n주어: The teacher\n동사: taught\n간접목적어: us\n직접목적어: how to study English.">'+esc(x?.grammar)+'</textarea><p class="tiny">한 줄에 역할: 영어 구로 입력하세요. 간목·직목·목보 같은 약어도 사용할 수 있어요.</p><div id="grammar-preview"></div><details class="grammar-guide"><summary>1~5형식 입력 도움말</summary><p><b>1형식</b> 주어 + 자동사<br><b>2형식</b> 주어 + be동사/상태동사 + 보어<br><b>3형식</b> 주어 + 타동사 + 목적어<br><b>4형식</b> 주어 + 타동사 + 간접목적어 + 직접목적어<br><b>5형식</b> 주어 + 타동사 + 목적어 + 목적보어</p><p>주격보어는 보어로, 목적격 보어는 목적보어로 표시해요. 투명인간과 수식어는 기존대로 구분해요.</p></details></div>';}
+function grammarPreview(){const f=$('#entry-form');if(!f||!$('#grammar-preview'))return;const d=Object.fromEntries(new FormData(f));const parts=grammarParts({...d,type});$('#grammar-preview').innerHTML=parts.length?grammarChips(parts):'';const form=grammarForm(d.grammar);for(const b of f.querySelectorAll('[data-grammar-form]')){const selected=b.dataset.grammarForm===form;b.classList.toggle('selected',selected);b.setAttribute('aria-pressed',String(selected));}}
 function grammarQueue(){return entries(type).filter(x=>(scope==='all'||!x.done)&&grammarParts(x).length);}
 
 function verbOptions(value){
@@ -357,7 +401,9 @@ function installExampleStyles(){
  .grammar-chips{display:flex;flex-wrap:wrap;gap:5px;margin:9px 0}
  .grammar-chip{display:inline-flex;flex-direction:column;align-items:center;gap:3px;padding:7px 9px;border-radius:7px;max-width:100%;overflow-wrap:anywhere}
  .grammar-chip b{font-size:.9rem;font-weight:600}.grammar-chip small{font-size:.7rem}.role-0{background:#dce9fc;color:#244b8a}.role-1{background:#fbe3e4;color:#963d3e}.role-2{background:#dceedd;color:#306547}.role-3{background:#eee3f7;color:#724b94}.role-4{background:#f8ecd4;color:#95641f}.role-5{background:#f3f4f4;color:#62696e;border:1.5px dashed #858b90}
- .grammar-legend{display:flex;gap:4px;flex-wrap:wrap;margin:8px 0}.grammar-legend span,.grammar-form{padding:3px 5px;border-radius:4px;font-size:.7rem}
+ .role-6,.structure-chip.role-6{background:#e4f3e9;color:#2b6948;border:1px solid #9bc5a8}.role-7,.structure-chip.role-7{background:#cde9d5;color:#235439;border:1px solid #83b694}.role-8,.structure-chip.role-8{background:#eee3f7;color:#724b94;border:1px solid #b9a3d4}.grammar-guide{margin:8px 0;font-size:.78rem;color:#53604f;line-height:1.6}.grammar-guide summary{cursor:pointer}.grammar-guide p{margin:6px 0}.grammar-legend{display:flex;gap:4px;flex-wrap:wrap;margin:8px 0}.grammar-legend span,.grammar-form{padding:3px 5px;border-radius:4px;font-size:.7rem}
+ .grammar-form-picker{display:flex;gap:4px;flex-wrap:wrap;margin:7px 0}.grammar-form-picker button{flex:1;min-width:42px;min-height:36px;padding:6px 3px;border:1px solid #cbd3c6;border-radius:6px;font-size:.75rem;background:#f8faf6;color:#43533d}.grammar-form-picker button.selected{background:#526746;color:white;border-color:#526746}.grammar-sv-toggle{font-size:.76rem;border:1px solid #cbd3c6;background:#f8faf6;color:#43533d;border-radius:6px;padding:7px 9px;margin:6px 0;min-height:36px}.grammar-full[hidden],.grammar-sv[hidden]{display:none!important}.verb-quiz-target{font-family:Lora,Georgia,serif;font-weight:600;font-size:1.3rem;overflow-wrap:anywhere;padding:10px 0}.verb-quiz-choices button{min-height:44px;white-space:normal}.verb-quiz-choices{grid-template-columns:repeat(auto-fit,minmax(80px,1fr))}.verb-quiz-choices button.selected{outline:2px solid #789669;outline-offset:1px}.verb-quiz-choices button.correct{border:2px solid #548259}.verb-quiz-choices button.wrong{border:2px solid #bf5959}.verb-quiz-choices button:disabled{opacity:1}
+ .calendar-tabs{margin-bottom:14px}.stats-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 0 10px}.stats-head h2,.stats-card h2{font-size:1rem;margin:0;font-weight:650}.stats-range{display:flex;border:1px solid #d4dbcf;border-radius:7px;padding:2px;background:#f5f7f3;flex:none}.stats-range button{border:0;padding:6px 9px;border-radius:5px;background:none;font-size:.76rem;color:#4d5948;min-height:32px}.stats-range button.selected{background:#526746;color:#fff}.stats-card{background:#fff;border:1px solid #d9ded6;border-radius:11px;padding:14px;margin:12px 0}.stats-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}.stats-summary small{display:block;font-size:.73rem;color:#697264;margin-bottom:5px}.stats-summary strong{font-size:1.35rem;font-weight:650;color:#34442e;font-variant-numeric:tabular-nums}.stats-note{font-size:.75rem;line-height:1.5;color:#697264;margin:9px 0}.stats-card .tiny{font-size:.74rem;line-height:1.5;color:#697264;margin:7px 0}.stats-top-row{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid #e5e9e1;padding:10px 0}.stats-top-row:first-of-type{margin-top:7px}.stats-top-row b{font-size:.85rem;font-weight:600}.stats-top-row small{display:block;color:#71796c;font-size:.72rem;margin-top:3px}.stats-review{flex:none;font-size:.74rem;color:#46603d;background:#f5f8f1;border:1px solid #d5dfce;border-radius:6px;padding:6px 8px;min-height:34px}.stats-row{padding:10px 0;border-bottom:1px solid #e5e9e1}.stats-row:last-child{border-bottom:0;padding-bottom:0}.stats-row-head,.stats-row-foot{display:flex;align-items:center;justify-content:space-between;gap:6px}.stats-name{font-size:.79rem;font-weight:600;display:inline-block;padding:3px 6px;border-radius:4px}.stats-percent{font-size:.85rem;font-weight:650;color:#34442e;font-variant-numeric:tabular-nums}.stats-meter{height:6px;background:#e9ede5;border-radius:5px;overflow:hidden;margin:8px 0}.stats-meter i{display:block;height:100%;background:#89a678;border-radius:5px}.stats-row-foot{font-size:.73rem;color:#697264;min-height:22px}.stats-row-foot b{color:#99544f;font-weight:600}.stats-remaining{font-size:.88rem;color:#526746;margin-left:4px}.stats-empty{text-align:center}.stats-empty img{width:44px;height:44px;object-fit:contain;margin-bottom:6px}.stats-empty p{font-size:.81rem;line-height:1.6;color:#697264}
  .structure-card{padding:14px;background:#fff;border:1px solid #d9ded6;border-radius:12px;margin-top:12px;min-width:0}.structure-meaning{font-size:.95rem;line-height:1.6;margin:0 0 14px}.structure-card .tiny{font-size:.8rem;line-height:1.5}.structure-chip{border:1px solid #d4d8d3;background:#f8f9f7;color:#343b32;min-height:54px;cursor:pointer}.structure-chip:disabled{opacity:1;cursor:default}.structure-chip.focus{outline:2px solid #829670;outline-offset:1px}.structure-chip.incorrect{box-shadow:0 0 0 2px #bf5959 inset}.structure-chip.role-0{background:#dce9fc;color:#244b8a}.structure-chip.role-1{background:#fbe3e4;color:#963d3e}.structure-chip.role-2{background:#dceedd;color:#306547}.structure-chip.role-3{background:#eee3f7;color:#724b94}.structure-chip.role-4{background:#f8ecd4;color:#95641f}.structure-chip.role-5{background:#f3f4f4;color:#62696e;border:1.5px dashed #858b90}.structure-roles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:14px 0}.structure-roles button{padding:10px 3px;min-height:44px;border-radius:8px;border:1px solid #d9ded6;font-size:.83rem;font-weight:600}.structure-roles button.role-5{border:1.5px dashed #858b90}.structure-token{padding:9px 11px;font-size:.95rem;border:1px solid #cbd3c6;background:#f8faf6;border-radius:8px;min-height:44px;overflow-wrap:anywhere;max-width:100%}.structure-arranged{border:1.5px dashed #9da994;border-radius:8px;min-height:90px;display:flex;flex-wrap:wrap;align-content:flex-start;gap:5px;padding:9px;margin:12px 0}.structure-answer{font-size:.95rem;line-height:1.6;overflow-wrap:anywhere}.structure-review{display:block;width:100%;text-align:right;padding:7px 12px;background:none;color:#476147;border:0;font-size:.78rem;min-height:38px}.mode-wrap{min-width:0}.mode-wrap .mode{width:100%}.structure-card .control:disabled{opacity:.5;cursor:default}
  .grammar-raw p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;margin:5px 0}.grammar-question{padding:15px;background:#fff;border:1px solid #d9ded6;border-radius:10px;margin:12px 0}.grammar-target{font-size:1.3rem;font-weight:600;padding:12px 0}
  .book-grid .speaker-button{width:34px;flex-basis:34px}
@@ -406,7 +452,7 @@ function resetRegistration(){
 }
 function addModeTabs(){return '<div class="register-modes" role="group" aria-label="등록 방식">'+[['direct','직접 입력'],['ocr','사진 인식'],['bulk','일괄 등록']].map(([k,label])=>'<button type="button" data-add-mode="'+k+'" aria-pressed="'+(k===addMode)+'" class="'+(k===addMode?'active':'')+'">'+label+'</button>').join('')+'</div>';}
 function rememberDirect(){const f=$('#entry-form');if(f&&!editId)directDraft=Object.fromEntries(new FormData(f));}
-function setAddMode(m){if(!['direct','ocr','bulk'].includes(m)||m===addMode)return;if(addMode==='direct')rememberDirect();addMode=m;batchRows=[];splitMode=m==='ocr'?(type==='sentence'?'sentences':'cards'):'lines';renderAdd();}
+function setAddMode(m){if(!['direct','ocr','bulk'].includes(m)||m===addMode)return;if(addMode==='direct')rememberDirect();addMode=m;batchRows=[];splitMode=m==='ocr'?(type==='sentence'?'sentencecards':'cards'):'lines';renderAdd();}
 function renderAdd(){if(editId||addMode==='direct'){renderDirectAdd();if(!editId)for(const k of ['en','ko','pron','memo','exampleEn','exampleKo','grammar','posOverride'])if($('#'+k))$('#'+k).value=directDraft[k]??'';if($('#lookup')&&$('#en'))$('#lookup').href=dict($('#en').value);if($('#posOverride')&&!$('#posOverride').value)$('#posOverride').value='auto';if($('#pos-hint'))$('#pos-hint').textContent=posHint({en:$('#en').value,ko:$('#ko').value,posOverride:$('#posOverride').value});grammarPreview();return;}renderBatchAdd();}
 function renderBatchAdd(){
   const o=addMode==='ocr',text=o?ocrText:bulkText;
@@ -414,7 +460,7 @@ function renderBatchAdd(){
   html+='<div class="batch-intro">'+image(o?'search':'book')+'<p>'+(o?'영어·한국어를 인식하고 단어장 카드의 뜻, 예문, 해석, 문장 구조 분석을 나눠요.':'영어와 뜻을 여러 줄 입력하거나 CSV 파일을 불러오세요.')+'</p></div>';
   if(o)html+='<div class="batch-panel"><div class="batch-photo-actions"><label class="control">사진 촬영<input type="file" id="ocr-camera" accept="image/*" capture="environment" '+(ocrBusy?'disabled':'')+'></label><label class="control">사진 선택<input type="file" id="ocr-gallery" accept="image/*" '+(ocrBusy?'disabled':'')+'></label></div>'+(ocrImage?'<img class="ocr-preview" alt="인식할 원본 사진" src="'+esc(ocrImage)+'">':'')+'<p id="ocr-status" class="tiny" role="status" aria-live="polite">'+esc(ocrStatus||'올려준 예시처럼 단어와 뜻이 순서대로 있는 선명한 캡처에 가장 잘 맞아요. 처음에는 인식 데이터를 내려받아요.')+'</p></div>';
   else html+='<div class="batch-file"><label class="control">CSV · 텍스트 파일 불러오기<input type="file" id="batch-file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain"></label><p class="tiny">엑셀에서 복사한 영어 / 한국어 두 열도 붙여넣을 수 있어요.</p></div>';
-  html+='<div class="field batch-source"><label for="batch-source">'+(o?'인식된 원문 (영어·한국어, 수정 가능)':'영어 및 한국어 뜻')+'</label><textarea id="batch-source" rows="6" maxlength="50000" placeholder="'+esc(o?'사진을 선택하면 인식된 텍스트가 여기에 표시돼요.':'passionate — 열정적인\nconfident — 자신감 있는\ncreative — 창의적인')+'">'+esc(text)+'</textarea><label for="batch-split">분리 방식</label><select id="batch-split"><option value="cards" '+(splitMode==='cards'?'selected':'')+'>단어장 캡처 (뜻·예문·문장 분석)</option><option value="lines" '+(splitMode==='lines'?'selected':'')+'>한 줄에 하나씩</option><option value="sentences" '+(splitMode==='sentences'?'selected':'')+'>문장 부호 기준 (영어 문단)</option></select><button type="button" class="control primary wide" data-batch-preview '+(ocrBusy&&o?'disabled':'')+'>등록할 표현 확인</button><button type="button" class="control wide" data-batch-add '+(ocrBusy&&o?'disabled':'')+'>누락된 표현 직접 추가</button></div><div id="batch-review"></div>';
+  html+='<div class="field batch-source"><label for="batch-source">'+(o?'인식된 원문 (영어·한국어, 수정 가능)':'영어 및 한국어 뜻')+'</label><textarea id="batch-source" rows="6" maxlength="50000" placeholder="'+esc(o?'사진을 선택하면 인식된 텍스트가 여기에 표시돼요.':'passionate — 열정적인\nconfident — 자신감 있는\ncreative — 창의적인')+'">'+esc(text)+'</textarea><label for="batch-split">분리 방식</label><select id="batch-split"><option value="cards" '+(splitMode==='cards'?'selected':'')+'>단어장 캡처 (뜻·예문·문장 분석)</option><option value="sentencecards" '+(splitMode==='sentencecards'?'selected':'')+'>문장 분석 캡처 (한국어·영어 성분)</option><option value="lines" '+(splitMode==='lines'?'selected':'')+'>한 줄에 하나씩</option><option value="sentences" '+(splitMode==='sentences'?'selected':'')+'>문장 부호 기준 (영어 문단)</option></select><button type="button" class="control primary wide" data-batch-preview '+(ocrBusy&&o?'disabled':'')+'>등록할 표현 확인</button><button type="button" class="control wide" data-batch-add '+(ocrBusy&&o?'disabled':'')+'>누락된 표현 직접 추가</button></div><div id="batch-review"></div>';
   main.innerHTML=html;
   renderBatchReview();
 }
@@ -450,7 +496,7 @@ function parseScreenshotCards(source){
  const hangul=s=>/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(s);
  const compact=s=>s.replace(/\s+/g,'');
  const grammarHeader=s=>/문장구조분석|문장구조|교재식분석/.test(compact(s));
- const grammarRole=s=>/^(?:주어|동사|목적어|보어|수식어|투명인간|전치사(?:구)?|부사(?:구|절)?|형식)(?:[\s,·+]+(?:주어|동사|목적어|보어|수식어|투명인간|전치사(?:구)?|부사(?:구|절)?|형식))*$/.test(normalizeTransparentRoles(s).trim())||/^\d\s*형식/.test(s.trim());
+ const grammarRole=s=>{const v=normalizeTransparentRoles(s).trim(),role='(?:'+GRAMMAR_ROLE_RE+'|전치사(?:구)?|부사(?:구|절)?|형식)';return new RegExp('^'+role+'(?:[\\s,·+]+'+role+')*$').test(v)||!!grammarForm(v);};
  const clean=s=>s.replace(/^[★☆●•○◉♦|]+[\s]*/,'').replace(/[\s★☆●•○◉♦]+$/,'').trim();
  const unquote=s=>s.replace(/^[\s"'“‘]+|[\s"'”’]+$/g,'').trim();
  const quotedExample=s=>s.match(/^[\s“"]*?[“"]\s*([^”"]+)[”"]/u)?.[1]?.trim()||s.match(/^\s*‘([^’]+)’/u)?.[1]?.trim()||'';
@@ -497,14 +543,53 @@ function parseScreenshotCards(source){
  }
  push();return rows;
 }
+/* Korean-first sentence-answer captures. Only reconstruct from explicit, readable
+   English/role pairs, in OCR reading order; the user reviews the result. */
+function parseSentenceScreenshotCards(source){
+ const lines=String(source||'').replace(/\r/g,'').split('\n').map(s=>s.trim()).filter(Boolean);
+ const rows=[];let ko='',form='',parts=[],previous='',answer=false;
+ const hangul=s=>/[가-힣]/.test(s);
+ const english=s=>/[A-Za-z]/.test(s)&&!hangul(s)&&!/^\W*(?:V\d|[0-9]+)\W*$/i.test(s);
+ function flush(){
+   if(ko&&parts.length>=2&&parts.some(p=>p.role==='주어')&&parts.some(p=>p.role==='동사')){
+     const en=parts.map(p=>p.phrase).join(' ').replace(/\s+([.,!?;:])/g,'$1');
+     const grammar=[form?form+'형식':'',...parts.map(p=>(p.verbKind||p.role)+': '+p.phrase)].filter(Boolean).join('\n');
+     rows.push({...makeBatchRow(en,ko,'sentence'),grammar});
+   }
+   ko='';form='';parts=[];previous='';answer=false;
+ }
+ for(const raw of lines){
+   const line=raw.replace(/^[▼▽▲▶▷★☆●•○▪◉♦|]+\s*/,'').trim();
+   if(!line)continue;
+   const f=grammarForm(line);
+   if(/\d+\s*주차|^(?:[1-5]\s*형식|V\s*[1-5]\b)/i.test(line)){
+     if(parts.length)flush();if(f)form=f;continue;
+   }
+   if(/정답\s*보기|문장\s*구조\s*분석/.test(line)){answer=true;previous='';continue;}
+   if(/^\d+\s*번\s*틀림$|^(?:주어|동사|목적어|보어|수식어|투명인간)(?:\s*[+·,]\s*(?:주어|동사|목적어|보어|수식어|투명인간))+/.test(line))continue;
+   const parsed=grammarLine(line,previous);
+   if(parsed&&parsed.role&&english(parsed.phrase)){
+     if(ko){parts.push({role:parsed.role,phrase:parsed.phrase.trim(),verbKind:parsed.verbKind});answer=true;}
+     previous='';continue;
+   }
+   if(canonicalGrammarRole(normalizeTransparentRoles(line))){previous='';continue;}
+   if(english(line)){previous=line;continue;}
+   if(hangul(line)){
+     if(parts.length)flush();
+     if(!answer||!ko){ko+=(ko?' ':'')+line;previous='';}
+   }
+ }
+ flush();return rows;
+}
+
 function registrationRows(text){
- return splitMode==='cards'?parseScreenshotCards(text):parseBatchText(text);
+ return splitMode==='sentencecards'?parseSentenceScreenshotCards(text):splitMode==='cards'?parseScreenshotCards(text):parseBatchText(text);
 }
 function batchExtraFields(r,i){
- if(r.type!=='word')return '<label class="batch-label">문장 구조 분석 (역할: 영어 구)<textarea rows="4" data-batch-index="'+i+'" data-batch-field="grammar">'+esc(r.grammar||'')+'</textarea></label>';
+ if(r.type!=='word')return grammarFormPicker(r.grammar,i)+'<label class="batch-label">문장 구조 분석 (역할: 영어 구 · 간목/직목/목보 가능)<textarea rows="4" data-batch-index="'+i+'" data-batch-field="grammar">'+esc(r.grammar||'')+'</textarea></label>';
  const verb='<label class="batch-label">품사 · 동사 구분<select data-batch-index="'+i+'" data-batch-field="posOverride">'+posOptions(r)+'</select><small data-pos-hint="'+i+'">'+esc(posHint(r))+'</small></label>';
  const field=(k,label,rows)=>'<label class="batch-label">'+label+'<textarea rows="'+rows+'" data-batch-index="'+i+'" data-batch-field="'+k+'" maxlength="12000">'+esc(r[k]||'')+'</textarea></label>';
- return verb+'<details class="batch-extra" '+((r.exampleEn||r.exampleKo||r.grammar)?'open':'')+'><summary>예문 · 해석 · 문장 구조 분석</summary>'+field('exampleEn','예문',2)+field('exampleKo','예문 해석',2)+field('grammar','문장 구조 분석 (사진에서 읽은 원문)',4)+'</details>';
+ return verb+'<details class="batch-extra" '+((r.exampleEn||r.exampleKo||r.grammar)?'open':'')+'><summary>예문 · 해석 · 문장 구조 분석</summary>'+field('exampleEn','예문',2)+field('exampleKo','예문 해석',2)+grammarFormPicker(r.grammar,i)+field('grammar','문장 구조 분석 (사진에서 읽은 원문)',4)+'</details>';
 }
 
 function parseBatchText(s,split=splitMode){
@@ -551,7 +636,7 @@ function commitBatch(){
   if(!fresh.length)return;const before=data.entries;data.entries=before.concat(fresh);if(!save()){data.entries=before;return;}
   type=fresh[0].type;bookPage=Math.max(0,Math.ceil(entries().length/(type==='word'?8:1))-1);cover={left:false,right:false};resetRegistration();navigate('book');toast(fresh.length+'개 표현을 등록했어요!');
 }
-function handleBatchEdit(t){if(!t.dataset.batchField)return false;const i=Number(t.dataset.batchIndex),r=batchRows[i];if(!r)return true;const k=t.dataset.batchField;if(k==='selected')r.selected=t.checked;else if(k==='type'){r.type=normalizeBatchType(t.value,type);if(t.tagName==='SELECT'&&t.type==='select-one'){renderBatchReview();return true;}}else if(k==='posOverride')r.posOverride=normalizePos(t.value);else if(['en','ko','exampleEn','exampleKo','grammar'].includes(k))r[k]=t.value;refreshBatchStatus();return true;}
+function handleBatchEdit(t){if(!t.dataset.batchField)return false;const i=Number(t.dataset.batchIndex),r=batchRows[i];if(!r)return true;const k=t.dataset.batchField;if(k==='selected')r.selected=t.checked;else if(k==='type'){r.type=normalizeBatchType(t.value,type);if(t.tagName==='SELECT'&&t.type==='select-one'){renderBatchReview();return true;}}else if(k==='posOverride')r.posOverride=normalizePos(t.value);else if(['en','ko','exampleEn','exampleKo','grammar'].includes(k)){r[k]=t.value;if(k==='grammar'){for(const b of t.closest('.batch-row')?.querySelectorAll('[data-grammar-form]')||[]){const selected=b.dataset.grammarForm===grammarForm(r.grammar);b.classList.toggle('selected',selected);b.setAttribute('aria-pressed',String(selected));}}}refreshBatchStatus();return true;}
 async function importBatchFile(f){if(!f)return;if(f.size>2*1024*1024){toast('2MB 이하의 CSV 또는 텍스트 파일을 선택해 주세요.');return;}try{const content=await f.text();if(page!=='add'||addMode!=='bulk')return;bulkText=content.slice(0,50000);$('#batch-source').value=bulkText;let rows=/\.csv$/i.test(f.name)?parseTable(parseDelimited(content,',')):/\.tsv$/i.test(f.name)?parseTable(parseDelimited(content,'\t')):parseBatchText(content);prepareBatch(rows);}catch{toast('파일을 읽지 못했어요.');}}
 function setOcrStatus(s){ocrStatus=s;if(page==='add'&&addMode==='ocr'&&$('#ocr-status'))$('#ocr-status').textContent=s;}
 function getOcrEngine(){
@@ -576,7 +661,7 @@ async function scanPhoto(file){
     const result=await Promise.race([recognition,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('OCR timeout')),120000);})]);
     if(gen!==ocrGeneration)return;
     ocrText=String(result.data.text||'').trim().slice(0,50000);
-    if(splitMode==='cards'&&ocrText)batchRows=parseScreenshotCards(ocrText).slice(0,MAX_BATCH);
+    if(['cards','sentencecards'].includes(splitMode)&&ocrText)batchRows=registrationRows(ocrText).slice(0,MAX_BATCH);
     setOcrStatus(ocrText?(batchRows.length?'인식 완료! '+batchRows.length+'개 카드로 정리했어요. 뜻과 문장 분석을 확인해 주세요.':'인식 완료! 원문을 확인하고 등록할 표현을 골라 주세요.'):'텍스트를 찾지 못했어요. 밝고 선명한 사진으로 다시 시도해 주세요.');
   }catch(e){if(gen===ocrGeneration)setOcrStatus('사진 인식을 완료하지 못했어요. 인터넷 연결과 사진 형식을 확인하거나 사진 속 내용을 직접 입력해 주세요.');}
   finally{clearTimeout(timeout);if(worker)try{await worker.terminate();}catch{}if(gen===ocrGeneration){ocrBusy=false;if(page==='add'&&addMode==='ocr')renderBatchAdd();}}
@@ -618,7 +703,29 @@ function installRegistrationStyles(){
 function renderSearch(){main.innerHTML=heading('표현 검색','기록한 단어와 문장을 찾아보세요.')+'<div class="searchbar"><input class="searchbox" id="search" value="'+esc(query)+'" placeholder="영어 또는 한국어 뜻" aria-label="검색어"><button class="control" data-clear-search>지우기</button></div><div id="results"></div>';renderResults();}
 function renderResults(){const q=query.trim().toLowerCase(),all=data.entries.filter(x=>(x.en+' '+x.ko+' '+x.memo+' '+(x.exampleEn||'')+' '+(x.exampleKo||'')+' '+(x.grammar||'')).toLowerCase().includes(q));$('#results').innerHTML='<p class="tiny">'+all.length+'개 표현</p>'+ (all.length?all.map(x=>'<div class="listitem"><div class="item-main"><small>'+(x.type==='word'?'단어':'문장')+(x.done?' · 암기 완료':'')+(x.sample?' · 예시':'')+'</small><h3>'+anchor(x.en)+verbTag(x)+'</h3><p>'+esc(x.ko)+'</p>'+(x.type==='word'?ipaLabel(x,false):(x.pron?'<small>'+esc(x.pron)+'</small>':''))+exampleDetails(x)+'</div><button class="edit" data-edit="'+x.id+'">수정</button></div>').join(''):'<div class="empty">'+image('search')+'<p>검색 결과가 없어요.</p></div>');ipaEnsure();}
 /* Structure learning uses only saved analysis; mistakes are append-only synced events. */
-const STRUCTURE_MODES=['analysis','ghost','arrange'];
+/* Headword categories and sentence usage are deliberately separate.
+   Sentence answers come only from explicit labels or a matching registered form. */
+const VERB_QUIZ_LABELS=['자동사','타동사','자동사·타동사'];
+function verbStudyTask(x){
+ if(x.type==='word'){
+   const codes=posCodes(x);
+   const kind=codes.includes('b')||codes.includes('i')&&codes.includes('t')?VERB_QUIZ_LABELS[2]:codes.includes('i')?VERB_QUIZ_LABELS[0]:codes.includes('t')?VERB_QUIZ_LABELS[1]:'';
+   return kind?{phrase:x.en,role:kind,source:storedPos(x)==='auto'?'내장 사전의 등록 동사 정보 기준':'내가 등록한 품사 정보 기준'}:null;
+ }
+ const parts=grammarParts(x),verbs=parts.filter(p=>p.role==='동사');
+ if(verbs.length!==1||/수동\s*(?:태|형)?|\bpassive\b/i.test(x.grammar||''))return null;
+ const v=verbs[0],form=grammarForm(x.grammar);
+ // Do not guess from be/get auxiliary phrases, which can include passives,
+ // or linking verbs in a second-pattern sentence.
+ if(form==='2'||/^(?:(?:am|is|are|was|were|be|been|being|get|gets|got|getting)\b|(?:has|have|had)\s+(?:been|gotten)\b)/i.test(v.phrase))return null;
+ if(v.verbKind)return {phrase:v.phrase,role:v.verbKind,source:'등록된 동사 구분 기준'};
+ const core=parts.filter(p=>!['수식어','투명인간'].includes(p.role)).map(p=>p.role).join(',');
+ const expected={'1':'주어,동사','3':'주어,동사,목적어','4':'주어,동사,간접목적어,직접목적어','5':'주어,동사,목적어,목적보어'};
+ if(!expected[form]||core!==expected[form])return null;
+ return {phrase:v.phrase,role:form==='1'?'자동사':'타동사',source:'등록한 '+form+'형식 문장 구조 기준'};
+}
+
+const STRUCTURE_MODES=['analysis','ghost','arrange','verb'];
 const structureSentence=x=>String(x.type==='sentence'?x.en:x.exampleEn||'').trim();
 const structureMeaning=x=>String(x.type==='sentence'?x.ko:x.exampleKo||'').trim();
 function structureParts(x,mode){
@@ -631,6 +738,11 @@ function structureParts(x,mode){
  return (chunks.length>1&&normalized(chunks.join(' '))===normalized(sentence)?chunks:sentence.split(/\s+/)).map(phrase=>({phrase,role:''}));
 }
 function structureTask(x,mode,indices){
+ if(mode==='verb'){
+   const v=verbStudyTask(x);if(!v||indices&&!indices.includes(0))return null;
+   const sentence=x.type==='word'?x.en:structureSentence(x),meaning=x.type==='word'?x.ko:structureMeaning(x);
+   return {entryId:x.id,sentence,meaning,parts:[v],signature:JSON.stringify([x.type,sentence,v.phrase,v.role]),targets:[0],mode,entryType:x.type,source:v.source};
+ }
  const parts=structureParts(x,mode);
  if(!parts.length||mode==='ghost'&&(!parts.some(p=>p.role==='투명인간')||!parts.some(p=>p.role!=='투명인간'))||mode==='arrange'&&parts.length<2)return null;
  const signature=JSON.stringify([structureSentence(x),parts.map(p=>[p.phrase,p.role])]);
@@ -639,8 +751,8 @@ function structureTask(x,mode,indices){
  if(!targets.length)return null;
  return {entryId:x.id,sentence:structureSentence(x),meaning:structureMeaning(x),parts,signature,targets,mode};
 }
-function structureMistakes(mode){
- const tasks=new Map(entries().map(x=>structureTask(x,mode)).filter(Boolean).map(t=>[t.entryId,t]));
+function structureMistakes(mode,source=entries()){
+ const tasks=new Map(source.map(x=>structureTask(x,mode)).filter(Boolean).map(t=>[t.entryId,t]));
  const wrong=new Map();
  const events=data.events.filter(e=>e.kind==='structure-practice'&&e.mode===mode&&Number.isFinite(e.at)&&Array.isArray(e.results)).sort((a,b)=>a.at-b.at||String(a.id).localeCompare(String(b.id)));
  for(const e of events){
@@ -652,10 +764,10 @@ function structureMistakes(mode){
  return [...wrong].map(([id,set])=>({...tasks.get(id),targets:[...set].sort((a,b)=>a-b)})).filter(t=>t.targets.length);
 }
 function structureQueue(mode){return entries().filter(x=>scope==='all'||!x.done).map(x=>structureTask(x,mode)).filter(Boolean);}
-function startStructure(mode,queue){
+function startStructure(mode,queue,returnToStats=false){
  stop();
  const a=queue??shuffle(structureQueue(mode));
- quiz={mode,queue:a,index:0,correct:0,miss:[],checked:false,finished:false,tested:0,passed:0,state:null};
+ quiz={mode,queue:a,index:0,correct:0,miss:[],checked:false,finished:false,tested:0,passed:0,state:null,returnToStats};
  render();
 }
 function structureState(q,t){
@@ -668,9 +780,9 @@ function structureState(q,t){
 function structureGrade(){
  const q=quiz,t=qCurrent();if(!q||!t||q.checked)return;
  const s=structureState(q,t);
- if(q.mode==='analysis'&&t.targets.some(i=>!Object.hasOwn(s.assigned,i)))return;
+ if(['analysis','verb'].includes(q.mode)&&t.targets.some(i=>!Object.hasOwn(s.assigned,i)))return;
  if(q.mode==='arrange'&&s.arranged.length!==t.parts.length)return;
- const results=q.mode==='arrange'?[{i:0,ok:s.arranged.every((v,i)=>t.parts[v].phrase===t.parts[i].phrase)}]:t.targets.map(i=>({i,ok:q.mode==='analysis'?s.assigned[i]===t.parts[i].role:s.chosen.includes(i)===(t.parts[i].role==='투명인간')}));
+ const results=q.mode==='arrange'?[{i:0,ok:s.arranged.every((v,i)=>t.parts[v].phrase===t.parts[i].phrase)}]:t.targets.map(i=>({i,ok:['analysis','verb'].includes(q.mode)?s.assigned[i]===t.parts[i].role:s.chosen.includes(i)===(t.parts[i].role==='투명인간')}));
  q.checked=true;s.results=results;q.tested+=results.length;q.passed+=results.filter(r=>r.ok).length;
  const missed=results.filter(r=>!r.ok).map(r=>r.i);
  if(missed.length)q.miss.push({...t,targets:missed});else q.correct++;
@@ -680,8 +792,8 @@ function structureGrade(){
 function structureAction(d){
  const q=quiz;if(!q||!STRUCTURE_MODES.includes(q.mode))return;
  const action=d.structure,t=qCurrent();
- if(action==='back'){quiz=null;render();return;}
- if(action==='retry'){startStructure(q.mode,q.miss);return;}
+ if(action==='back'){if(q.returnToStats){calendarView='stats';navigate('calendar');}else{quiz=null;render();}return;}
+ if(action==='retry'){startStructure(q.mode,q.miss,q.returnToStats);return;}
  if(action==='next'&&q.checked){q.index++;q.checked=false;q.state=null;renderQuiz();return;}
  if(!t||q.checked)return;
  const s=structureState(q,t),i=Number(d.index);
@@ -690,6 +802,7 @@ function structureAction(d){
  if(action==='role'&&q.mode==='analysis'&&GRAMMAR_ROLES.includes(d.role)&&t.targets.includes(s.selected)){
    s.assigned[s.selected]=d.role;const next=t.targets.find(j=>!Object.hasOwn(s.assigned,j));if(next!==undefined)s.selected=next;
  }
+ if(action==='verb-role'&&q.mode==='verb'&&VERB_QUIZ_LABELS.includes(d.role)&&(t.entryType==='word'||d.role!==VERB_QUIZ_LABELS[2]))s.assigned[0]=d.role;
  if(action==='toggle'&&q.mode==='ghost'&&t.targets.includes(i))s.chosen=s.chosen.includes(i)?s.chosen.filter(j=>j!==i):[...s.chosen,i];
  if(action==='place'&&q.mode==='arrange'&&Number.isInteger(i)&&i>=0&&i<t.parts.length&&!s.arranged.includes(i))s.arranged.push(i);
  if(action==='remove'&&q.mode==='arrange'&&s.arranged.includes(i))s.arranged=s.arranged.filter(j=>j!==i);
@@ -709,28 +822,34 @@ function renderStructureQuiz(){
  if(!t){
    if(!q.finished){q.finished=true;if(q.queue.length)log('quiz',q.queue.length);}
    const count=q.miss.reduce((n,x)=>n+x.targets.length,0);
-   main.innerHTML='<button class="quiet" data-structure="back">퀴즈 선택으로</button><div class="result">'+image('calendar')+'<h1>'+(q.queue.length?'오늘도 잘했어요!':'복습할 표현이 없어요.')+'</h1>'+(q.queue.length?'<strong>'+q.passed+' / '+q.tested+'</strong><p>'+(q.mode==='arrange'?'문장':'문장 성분')+' 정답</p>':'<p>'+(q.mode==='arrange'?'영어 문장과 한국어 해석을 함께 등록해 주세요.':q.mode==='ghost'?'투명인간과 다른 문장 성분이 함께 등록된 문장이 필요해요.':'문장 구조 분석을 등록해 주세요.')+'</p>')+(count?'<button class="control primary" data-structure="retry">틀린 '+(q.mode==='arrange'?'문장 ':'성분 ')+count+'개 다시 풀기</button>':'')+'<button class="control" data-structure="back">퀴즈 선택</button></div>';return;
+   main.innerHTML='<button class="quiet" data-structure="back">'+(q.returnToStats?'통계로 돌아가기':'퀴즈 선택으로')+'</button><div class="result">'+image('calendar')+'<h1>'+(q.queue.length?'오늘도 잘했어요!':'복습할 표현이 없어요.')+'</h1>'+(q.queue.length?'<strong>'+q.passed+' / '+q.tested+'</strong><p>'+(q.mode==='arrange'?'문장':q.mode==='verb'?'동사 구분':'문장 성분')+' 정답</p>':'<p>'+(q.mode==='arrange'?'영어 문장과 한국어 해석을 함께 등록해 주세요.':q.mode==='ghost'?'투명인간과 다른 문장 성분이 함께 등록된 문장이 필요해요.':q.mode==='verb'?'단어는 품사에서 자동사·타동사·자타를 지정하거나 내장 사전에서 확인된 단어를 등록하세요. 문장은 자동사·타동사 표시 또는 1·3·4·5형식의 완전한 분석을 등록하세요.':'문장 구조 분석을 등록해 주세요.')+'</p>')+(count?'<button class="control primary" data-structure="retry">틀린 '+(q.mode==='arrange'?'문장 ':q.mode==='verb'?'동사 ':'성분 ')+count+'개 다시 풀기</button>':'')+'<button class="control" data-structure="back">'+(q.returnToStats?'통계로 돌아가기':'퀴즈 선택')+'</button></div>';return;
  }
  const s=structureState(q,t),disabled=q.checked?' disabled':'';
  let html='<div class="quiz-top"><button data-structure="back">나가기</button><h2>'+name+'</h2><span class="tiny">'+(q.index+1)+' / '+q.queue.length+'</span></div><div class="progress"><i style="width:'+((q.index+1)/q.queue.length*100)+'%"></i></div><div class="structure-card">';
  if(t.meaning)html+='<p class="structure-meaning">'+esc(t.meaning)+'</p>';
- if(q.mode==='arrange'){
+ if(q.mode==='verb'){
+   const v=t.parts[0],labels=t.entryType==='word'?VERB_QUIZ_LABELS:VERB_QUIZ_LABELS.slice(0,2);
+   html+='<p class="tiny">'+(t.entryType==='word'?'이 단어의 동사 용법은?':'이 문장에서 사용된 동사를 구분해 보세요.')+'</p>'+
+     (t.entryType==='sentence'?'<p class="structure-answer">'+esc(t.sentence)+'</p>':'')+
+     '<div class="verb-quiz-target">'+esc(v.phrase)+'</div><div class="structure-roles verb-quiz-choices">'+labels.map((r,i)=>'<button class="pos-'+['i','t','b'][i]+' '+(q.checked?(r===v.role?'correct':r===s.assigned[0]?'wrong':''):(r===s.assigned[0]?'selected':''))+'" data-structure="verb-role" data-role="'+r+'" aria-pressed="'+(r===s.assigned[0])+'"'+disabled+'>'+r+'</button>').join('')+'</div>';
+   if(q.checked)html+='<p class="structure-answer">정답: <b>'+esc(v.role)+'</b></p><p class="tiny">'+esc(t.source)+(t.entryType==='word'?' · 뜻에 따라 용법이 달라질 수 있어요.':' · 이 문장의 쓰임을 기준으로 판단해요.')+'</p>'+(t.entryType==='word'?'<a class="lookup" href="'+dict(t.sentence)+'" target="_blank" rel="noopener noreferrer">네이버 영어사전에서 확인</a>':'');
+ }else if(q.mode==='arrange'){
    html+='<p class="tiny">영어 구절을 순서대로 눌러 문장을 완성하세요.</p><div class="structure-arranged" aria-label="내가 배열한 문장">'+(s.arranged.length?s.arranged.map(i=>'<button class="structure-token" data-structure="remove" data-index="'+i+'"'+disabled+'>'+esc(t.parts[i].phrase)+'</button>').join(''):'<span class="tiny">여기에 문장이 완성돼요.</span>')+'</div><div class="grammar-chips">'+s.order.filter(i=>!s.arranged.includes(i)).map(i=>'<button class="structure-token" data-structure="place" data-index="'+i+'"'+disabled+'>'+esc(t.parts[i].phrase)+'</button>').join('')+'</div>';
    if(q.checked)html+='<p class="structure-answer">'+esc(t.sentence)+'</p>';
  }else{
    html+='<p class="structure-answer">'+esc(t.sentence)+'</p>';
-   html+='<p class="tiny">'+(q.mode==='analysis'?'구절을 눌러 문장 성분을 선택하세요.':'문장 뼈대에서 생략할 수 있는 투명인간을 골라요.')+(t.targets.length<t.parts.length?' · 틀린 구절만 복습 중':'')+'</p><div class="grammar-chips">'+t.parts.map((p,i)=>structureChip(q,t,s,p,i)).join('')+'</div>';
+   html+='<p class="tiny">'+(q.mode==='analysis'?'구절을 눌러 등록된 문장 성분을 선택하세요. 간접·직접목적어와 목적보어는 따로 구분해요.':'문장 뼈대에서 생략할 수 있는 투명인간을 골라요.')+(t.targets.length<t.parts.length?' · 틀린 구절만 복습 중':'')+'</p><div class="grammar-chips">'+t.parts.map((p,i)=>structureChip(q,t,s,p,i)).join('')+'</div>';
    if(q.mode==='analysis'&&!q.checked)html+='<div class="structure-roles" aria-label="문장 성분">'+GRAMMAR_ROLES.map((r,i)=>'<button class="role-'+i+'" data-structure="role" data-role="'+r+'">'+r+'</button>').join('')+'</div>';
    if(q.mode==='ghost'&&q.checked)html+='<p class="tiny">투명인간을 제외한 등록 성분</p><p class="structure-answer">'+esc(t.parts.filter(p=>p.role!=='투명인간').map(p=>p.phrase).join(' '))+'</p>';
  }
  if(!q.checked){
-   const ready=q.mode==='analysis'?t.targets.every(i=>Object.hasOwn(s.assigned,i)):q.mode==='arrange'?s.arranged.length===t.parts.length:true;
+   const ready=['analysis','verb'].includes(q.mode)?t.targets.every(i=>Object.hasOwn(s.assigned,i)):q.mode==='arrange'?s.arranged.length===t.parts.length:true;
    html+='<div class="actions"><button class="control" data-structure="reset">초기화</button><button class="control primary" data-structure="check" '+(ready?'':'disabled')+'>정답 확인</button></div>';
  }else{const n=s.results.filter(r=>r.ok).length;html+='<div class="quiz-feedback '+(n===s.results.length?'correct':'wrong')+'" role="status"><strong>'+n+' / '+s.results.length+' 정답</strong></div><button class="control primary wide" data-structure="next">다음 문제</button>';}
  main.innerHTML=html+'</div>';
 }
 
-const modes=[['blink','blink','깜빡이 학습','영어와 뜻을 번갈아 보기'],['flash','flash','플래시 카드','뒤집어서 기억 확인'],['choice','choice','객관식','알맞은 뜻을 선택'],['dictation','dictation','받아쓰기','발음을 듣고 영어 쓰기'],['writing','writing','단어 쓰기','뜻을 보고 영어로 쓰기'],['analysis','writing','문장 성분 선택','영어 구절의 역할을 맞혀요'],['ghost','search','투명인간 찾기','생략 가능한 수식어를 찾아요'],['arrange','flash','문장 배열','영어 구절을 순서대로 맞춰요']];
+const modes=[['blink','blink','깜빡이 학습','영어와 뜻을 번갈아 보기'],['flash','flash','플래시 카드','뒤집어서 기억 확인'],['choice','choice','객관식','알맞은 뜻을 선택'],['dictation','dictation','받아쓰기','발음을 듣고 영어 쓰기'],['writing','writing','단어 쓰기','뜻을 보고 영어로 쓰기'],['analysis','writing','문장 성분 선택','영어 구절의 역할을 맞혀요'],['ghost','search','투명인간 찾기','생략 가능한 수식어를 찾아요'],['arrange','flash','문장 배열','영어 구절을 순서대로 맞춰요'],['verb','writing','자동사·타동사','동사의 쓰임을 구분해요']];
 const shuffle=a=>a.map(x=>({x,r:Math.random()})).sort((a,b)=>a.r-b.r).map(z=>z.x);
 const norm=s=>s.toLowerCase().replace(/[.,!?'"’"“”]/g,'').trim().replace(/\s+/g,' ');
 function startQuiz(mode,queue){if(STRUCTURE_MODES.includes(mode)){startStructure(mode,queue);return;}stop();let a=queue??shuffle(mode==='grammar'?grammarQueue():entries().filter(x=>scope==='all'||!x.done));quiz={mode,queue:a,index:0,flipped:false,reverse:false,checked:false,correct:0,miss:[],answer:'',notice:'',finished:false,started:Date.now()};render();}
@@ -749,12 +868,78 @@ else if(q.mode==='choice'){if(!q.options)q.options=shuffle([...new Set([x.ko,...
 else{html+='<div class="question" style="min-height:220px">'+image(q.mode==='dictation'?'dictation':'writing')+(q.mode==='dictation'?'<div class="meaning">듣고 적어 보세요</div><button class="play" data-q="speak" aria-label="영어 발음 듣기">▶</button>':'<small>영어로 표현해 보세요</small><div class="meaning">'+esc(x.ko)+'</div>')+'</div><form id="quiz-form" class="quiz-form"><textarea name="answer" class="quiz-answer" rows="'+(type==='word'?1:3)+'" placeholder="영어 입력" '+(q.checked?'disabled':'')+' required>'+esc(q.answer)+'</textarea>'+(!q.checked?'<button class="control primary" type="submit">정답 확인</button>':'')+'</form>';}
 if(q.checked)html+='<div class="quiz-feedback '+(q.right?'correct':'wrong')+'" role="status"><strong>'+(q.right?'정답이에요!':'저장된 정답')+'</strong><br>'+(q.mode==='grammar'?esc(q.target.phrase)+' · '+esc(q.target.role):esc(x.en)+'<br>'+esc(x.ko))+(q.mode==='writing'&&!q.right?'<br><small>다른 올바른 표현도 있을 수 있어요.</small>':'')+'</div><button class="control primary" data-q="graded">다음 문제</button>';main.innerHTML=html+'</div>';}
 const paw=()=>'<span class="paw" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>';
-function renderCalendar(){const first=new Date(year,month,1).getDay(),count=new Date(year,month+1,0).getDate(),ym=year+'-'+String(month+1).padStart(2,'0')+'-';let recorded=d=>data.entries.filter(x=>!x.sample&&x.date===d).length,studied=d=>data.events.filter(e=>e.date===d&&['quiz','review'].includes(e.kind)).reduce((a,e)=>a+e.count,0);main.innerHTML=heading('나의 공부 발자국','공부한 날짜에 작은 발자국이 남아요.')+'<div class="calendar"><div class="month"><button data-month="-1" aria-label="이전 달">‹</button><strong>'+year+'.'+String(month+1).padStart(2,'0')+'</strong><button data-month="1" aria-label="다음 달">›</button></div><div class="days">'+['일','월','화','수','목','금','토'].map(d=>'<span class="weekday">'+d+'</span>').join('')+Array(first).fill('<span></span>').join('')+Array.from({length:count},(_,i)=>{let d=i+1,k=ym+String(d).padStart(2,'0'),marked=recorded(k)||studied(k);return '<button data-date="'+k+'" class="day '+(k===selected?'selected ':'')+(marked?'marked':'')+'" aria-label="'+k+(marked?', 학습 기록 있음':'')+'">'+d+(marked?paw():'')+'</button>';}).join('')+'</div></div><div class="calendar-msg">'+image('calendar')+'<span>기록하거나 퀴즈를 완료하면 발자국을 남겨요.</span></div><div class="day-detail"><h2>'+selected.replaceAll('-','.')+'</h2><p>등록한 표현 '+recorded(selected)+'개</p><p>복습·퀴즈 학습 '+studied(selected)+'개</p>'+data.entries.filter(x=>!x.sample&&x.date===selected).map(x=>'<div class="listitem"><div><h3>'+anchor(x.en)+'</h3><p>'+esc(x.ko)+'</p></div><button class="edit" data-edit="'+x.id+'">수정</button></div>').join('')+'</div>';}
+/* Derive history from the immutable answer snapshot, never from a later edit.
+   Pending review is calculated independently from current saved entries. */
+const STAT_VERB_NAMES={'자동사':'자동사','타동사':'타동사','자동사·타동사':'자타동사'};
+function grammarHistory(events,range='all',monthKey=today().slice(0,7)){
+ const buckets=new Map();
+ for(const e of events){
+   if(e?.kind!=='structure-practice'||!STRUCTURE_MODES.includes(e.mode)||!Array.isArray(e.results)||range==='month'&&!String(e.date||'').startsWith(monthKey+'-'))continue;
+   let sig;try{sig=JSON.parse(e.signature);}catch{continue;}
+   if(!Array.isArray(sig))continue;
+   const seen=new Set();
+   for(const r of e.results){
+     if(!r||!Number.isInteger(r.i)||r.i<0||typeof r.ok!=='boolean'||seen.has(r.i))continue;
+     let role='',label='';
+     if(e.mode==='verb'){
+       if(r.i!==0||!['word','sentence'].includes(sig[0])||!VERB_QUIZ_LABELS.includes(sig[3]))continue;
+       role=sig[3];label=STAT_VERB_NAMES[role];
+     }else{
+       if(typeof sig[0]!=='string'||!Array.isArray(sig[1]))continue;
+       if(e.mode==='arrange'){if(r.i!==0||sig[1].length<2)continue;label='문장 배열';}
+       else{
+         if(!Array.isArray(sig[1][r.i])||!GRAMMAR_ROLES.includes(sig[1][r.i][1]))continue;
+         if(e.mode==='analysis'){role=sig[1][r.i][1];label=role;}else label='투명인간 찾기';
+       }
+     }
+     seen.add(r.i);
+     const key=e.mode+'|'+role,b=buckets.get(key)||{mode:e.mode,role,label,total:0,correct:0,wrong:0};
+     b.total++;if(r.ok)b.correct++;else b.wrong++;buckets.set(key,b);
+   }
+ }
+ const rows=[...buckets.values()];
+ const total=rows.reduce((n,r)=>n+r.total,0),correct=rows.reduce((n,r)=>n+r.correct,0);
+ return {rows,total,correct,wrong:total-correct,accuracy:total?Math.round(correct/total*100):null};
+}
+function grammarReviewQueue(mode,role='',source=structureMistakes(mode,data.entries)){
+ return source.map(t=>({...t,targets:t.targets.filter(i=>!role||t.parts[i]?.role===role)})).filter(t=>t.targets.length);
+}
+function statsReviewCount(mode,role='',source){
+ return grammarReviewQueue(mode,role,source).reduce((n,t)=>n+t.targets.length,0);
+}
+function calendarTabs(){
+ return '<div class="segment calendar-tabs" role="group" aria-label="발자국 보기">'+[['calendar','달력'],['stats','문법 통계']].map(([k,label])=>'<button data-calendar-view="'+k+'" aria-pressed="'+(calendarView===k)+'" class="'+(calendarView===k?'selected':'')+'">'+label+'</button>').join('')+'</div>';
+}
+function statsReviewButton(r,pending){
+ const n=statsReviewCount(r.mode,r.role,pending.get(r.mode));
+ return n?'<button class="stats-review" data-stats-mode="'+esc(r.mode)+'" data-stats-role="'+esc(r.role)+'">오답 '+n+'개 복습</button>':'';
+}
+function statsRow(r,pending){
+ const pct=Math.round(r.correct/r.total*100),cls=r.mode==='analysis'?' role-'+grammarRoleCode(r.role):'';
+ return '<div class="stats-row"><div class="stats-row-head"><span class="stats-name'+cls+'">'+esc(r.label)+'</span><span class="stats-percent">'+pct+'%</span></div><div class="stats-meter" aria-label="정답률 '+pct+'%"><i style="width:'+pct+'%"></i></div><div class="stats-row-foot"><span>'+r.correct+'/'+r.total+' 정답 · <b>오답 '+r.wrong+'</b></span>'+statsReviewButton(r,pending)+'</div></div>';
+}
+function renderGrammarStats(){
+ const history=grammarHistory(data.events,statsRange),pending=new Map(STRUCTURE_MODES.map(mode=>[mode,structureMistakes(mode,data.entries)])),remaining=[...pending.values()].flat().reduce((n,t)=>n+t.targets.length,0);
+ const top=history.rows.filter(r=>r.wrong>0).sort((a,b)=>b.wrong-a.wrong||b.wrong/b.total-a.wrong/a.total||b.total-a.total).slice(0,3);
+ const roles=history.rows.filter(r=>r.mode==='analysis').sort((a,b)=>GRAMMAR_ROLES.indexOf(a.role)-GRAMMAR_ROLES.indexOf(b.role));
+ const other=history.rows.filter(r=>r.mode!=='analysis').sort((a,b)=>STRUCTURE_MODES.indexOf(a.mode)-STRUCTURE_MODES.indexOf(b.mode)||VERB_QUIZ_LABELS.indexOf(a.role)-VERB_QUIZ_LABELS.indexOf(b.role));
+ const controls='<div class="stats-range" role="group" aria-label="통계 기간">'+[['all','전체'],['month','이번 달']].map(([k,label])=>'<button data-stats-range="'+k+'" aria-pressed="'+(statsRange===k)+'" class="'+(statsRange===k?'selected':'')+'">'+label+'</button>').join('')+'</div>';
+ const group=(name,rows,note='')=>rows.length?'<section class="stats-card"><h2>'+name+'</h2>'+(note?'<p class="tiny">'+note+'</p>':'')+rows.map(r=>statsRow(r,pending)).join('')+'</section>':'';
+ return '<div class="stats-head"><h2>문법 학습 통계</h2>'+controls+'</div>'+
+ '<section class="stats-card stats-summary"><div><small>정답률</small><strong>'+(history.accuracy===null?'—':history.accuracy+'%')+'</strong></div><div><small>채점 항목</small><strong>'+history.total+'</strong></div><div><small>오답</small><strong>'+history.wrong+'</strong></div></section>'+
+ (history.total?'<p class="stats-note">기간 내 퀴즈의 모든 채점 기록(재도전 포함)이에요. 성분별 문제와 문장 배열은 채점 단위가 달라요.</p>':'<section class="stats-card stats-empty">'+image('calendar')+'<h2>아직 채점 기록이 없어요.</h2><p>문장 성분, 투명인간, 문장 배열 또는 동사 구분 퀴즈를 풀면 통계가 쌓여요.</p><button class="control primary" data-nav="quiz">퀴즈 풀기</button></section>')+
+ (top.length?'<section class="stats-card"><h2>자주 틀린 유형</h2>'+top.map(r=>'<div class="stats-top-row"><div><b>'+esc(r.label)+'</b><small>오답 '+r.wrong+'회 / '+r.total+'회</small></div>'+statsReviewButton(r,pending)+'</div>').join('')+'</section>':'')+
+ group('문장 성분별 정답률',roles,'문장 성분 선택 퀴즈 기준')+group('다른 문법 퀴즈',other,'투명인간은 구절별, 배열은 문장별, 동사 구분은 동사별로 집계해요.')+
+ '<section class="stats-card"><h2>남은 오답 <span class="stats-remaining">'+remaining+'개</span></h2><p class="tiny">전체 기간의 현재 미해결 오답이에요. 수정하거나 삭제한 표현은 복습 대상에서 제외해요.</p>'+
+ (remaining?STRUCTURE_MODES.filter(m=>pending.get(m).length).map(m=>'<div class="stats-top-row"><b>'+esc(modes.find(z=>z[0]===m)[2])+'</b>'+statsReviewButton({mode:m,role:''},pending)+'</div>').join(''):'<p class="stats-note">남아 있는 오답이 없어요.</p>')+'</section>';
+}
+
+function renderCalendar(){if(calendarView==='stats'){main.innerHTML=heading('나의 공부 발자국','')+calendarTabs()+renderGrammarStats();return;}const first=new Date(year,month,1).getDay(),count=new Date(year,month+1,0).getDate(),ym=year+'-'+String(month+1).padStart(2,'0')+'-';let recorded=d=>data.entries.filter(x=>!x.sample&&x.date===d).length,studied=d=>data.events.filter(e=>e.date===d&&['quiz','review'].includes(e.kind)).reduce((a,e)=>a+e.count,0);main.innerHTML=heading('나의 공부 발자국','공부한 날짜에 작은 발자국이 남아요.')+calendarTabs()+'<div class="calendar"><div class="month"><button data-month="-1" aria-label="이전 달">‹</button><strong>'+year+'.'+String(month+1).padStart(2,'0')+'</strong><button data-month="1" aria-label="다음 달">›</button></div><div class="days">'+['일','월','화','수','목','금','토'].map(d=>'<span class="weekday">'+d+'</span>').join('')+Array(first).fill('<span></span>').join('')+Array.from({length:count},(_,i)=>{let d=i+1,k=ym+String(d).padStart(2,'0'),marked=recorded(k)||studied(k);return '<button data-date="'+k+'" class="day '+(k===selected?'selected ':'')+(marked?'marked':'')+'" aria-label="'+k+(marked?', 학습 기록 있음':'')+'">'+d+(marked?paw():'')+'</button>';}).join('')+'</div></div><div class="calendar-msg">'+image('calendar')+'<span>기록하거나 퀴즈를 완료하면 발자국을 남겨요.</span></div><div class="day-detail"><h2>'+selected.replaceAll('-','.')+'</h2><p>등록한 표현 '+recorded(selected)+'개</p><p>복습·퀴즈 학습 '+studied(selected)+'개</p>'+data.entries.filter(x=>!x.sample&&x.date===selected).map(x=>'<div class="listitem"><div><h3>'+anchor(x.en)+'</h3><p>'+esc(x.ko)+'</p></div><button class="edit" data-edit="'+x.id+'">수정</button></div>').join('')+'</div>';}
 function renderSettings(){main.innerHTML=heading('설정','나의 학습 데이터를 관리해요.')+cloudInfo()+ipaSetting()+'<div class="settings-row"><div><h2>영어 음성</h2><p>발음과 받아쓰기</p></div><select id="lang" class="control"><option value="en-US" '+(data.settings.lang==='en-US'?'selected':'')+'>미국식</option><option value="en-GB" '+(data.settings.lang==='en-GB'?'selected':'')+'>영국식</option></select></div><div class="settings-row"><div><h2>발음 속도</h2><p>브라우저가 지원하는 경우</p></div><select id="rate" class="control">'+[.65,.85,1].map(n=>'<option value="'+n+'" '+(data.settings.rate===n?'selected':'')+'>'+n+'배</option>').join('')+'</select></div><div class="settings-row"><h2>깜빡이 표시 간격</h2><select id="interval" class="control">'+[2,3,5].map(n=>'<option value="'+n+'" '+(data.settings.interval===n?'selected':'')+'>'+n+'초</option>').join('')+'</select></div><div class="section-gap"><h2>품사 자동 검색</h2><p class="subtext">기존 단어도 내장 검색 목록으로 표시해요. 직접 선택한 품사는 유지됩니다.</p><button class="control wide" data-pos-refresh>기존 단어 품사 확인</button></div><div class="section-gap"><h2>백업 및 복원</h2><p class="subtext" style="margin:8px 0 13px">기록은 현재 기기의 브라우저에 저장돼요. 다른 기기로 옮기거나 브라우저 데이터를 삭제하기 전 백업해 주세요.</p><div class="settings-list"><button class="control primary" data-backup>JSON 백업 다운로드</button><button class="control" data-csv>CSV 단어·문장 다운로드</button><label class="field"><span>백업 파일 복원</span><input id="restore" type="file" accept=".json,application/json"></label><button class="control danger" data-clear-samples>예시 표현 삭제</button></div></div><div class="section-gap"><p class="tiny">MEOW NOTE · 발음기호 v9</p></div>';}
 function edit(id){let x=find(id);if(!x)return;stop();page='add';quiz=null;type=x.type;resetRegistration();editId=id;photo=x.photo||'';render();window.scrollTo(0,0);}
 function download(name,body,mime){let a=document.createElement('a'),u=URL.createObjectURL(new Blob([body],{type:mime}));a.href=u;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);}
 function csvCell(x){return '"'+String(x??'').replace(/"/g,'""')+'"';}
-document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b)return;let d=b.dataset;if(d.structureReview&&STRUCTURE_MODES.includes(d.structureReview)){startStructure(d.structureReview,structureMistakes(d.structureReview));return;}if(d.structure){structureAction(d);return;}if('ipaFill'in d){ipaFillForm();return;}if(d.cloud){cloudAction(d);return;}if(d.speakExample){const x=find(d.speakExample);if(x?.exampleEn)speak(x.exampleEn);return;}if(d.speakEntry){const x=find(d.speakEntry);if(x)speak(x.en);return;}if(d.nav){navigate(d.nav);return;}if(d.addMode){setAddMode(d.addMode);return;}if('batchPreview'in d){prepareBatch(registrationRows(addMode==='ocr'?ocrText:bulkText));return;}if('batchAdd'in d){if(batchRows.length>=MAX_BATCH){toast('최대 '+MAX_BATCH+'개까지 등록할 수 있어요.');return;}batchRows.push(makeBatchRow('','',type));renderBatchReview();return;}if(d.batchSelect){batchRows.forEach(r=>r.selected=d.batchSelect==='all');renderBatchReview();return;}if('batchSave'in d){commitBatch();return;}if(d.type){type=d.type;if(page==='add'&&addMode!=='direct'&&!editId){splitMode=addMode==='ocr'?(type==='sentence'?'sentences':'cards'):'lines';batchRows=[];renderAdd();return;}bookPage=0;cover={left:false,right:true};if(page==='add'&&!editId){let f=$('#entry-form');if(f){const v=Object.fromEntries(new FormData(f));render();for(const k of ['en','ko','pron','memo','exampleEn','exampleKo','grammar','posOverride'])if($('#'+k))$('#'+k).value=v[k]??'';return;}}render();return;}if(d.cover){cover[d.cover]=!cover[d.cover];renderBook();return;}if(d.pg){bookPage+=Number(d.pg);renderBook();return;}if(d.edit){edit(d.edit);return;}if(d.delete){let x=find(d.delete);if(x&&confirm('이 표현을 삭제할까요?')){data.entries=data.entries.filter(z=>z.id!==x.id);save();navigate('search');toast('삭제했어요.');}return;}if('clearSearch'in d){query='';renderSearch();return;}if('photoRemove'in d){photo='';$('#photo-preview').innerHTML='';return;}if(d.quiz){startQuiz(d.quiz);return;}if(d.option!==undefined){checkQuiz(d.option);return;}if(d.q&&quiz){let q=quiz,x=qCurrent();if(d.q==='back'){stop();quiz=null;render();return;}if(d.q==='retry'){startQuiz(q.mode,q.miss.map(find).filter(Boolean));return;}if(d.q==='flip'){q.flipped=!q.flipped;renderQuiz();return;}if(d.q==='direction'){q.reverse=!q.reverse;q.flipped=false;renderQuiz();return;}if(d.q==='speak'&&x){speak(x.en);return;}if(d.q==='known'){nextQuiz(true);return;}if(d.q==='miss'){nextQuiz(false);return;}if(d.q==='next'){nextQuiz();return;}if(d.q==='graded'){nextQuiz(q.right);return;}if(d.q==='auto'){if(timer!==null){stop();renderQuiz();}else{timer=setInterval(()=>{if(!quiz||quiz.mode!=='blink'){stop();return;}if(!quiz.flipped){quiz.flipped=true;renderQuiz();}else nextQuiz();},Number(data.settings.interval)*1000);renderQuiz();}return;}}
+document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b)return;let d=b.dataset;if(d.calendarView&&['calendar','stats'].includes(d.calendarView)){calendarView=d.calendarView;renderCalendar();return;}if(d.statsRange&&['all','month'].includes(d.statsRange)){statsRange=d.statsRange;renderCalendar();return;}if(d.statsMode&&STRUCTURE_MODES.includes(d.statsMode)){const queue=grammarReviewQueue(d.statsMode,d.statsRole||'');if(!queue.length){toast('남은 오답이 없어요.');renderCalendar();return;}navigate('quiz');startStructure(d.statsMode,queue,true);return;}if(d.grammarForm){if(d.formBatch!==undefined){const r=batchRows[Number(d.formBatch)];if(r){r.grammar=updateGrammarForm(r.grammar,d.grammarForm);renderBatchReview();}}else if($('#grammar')){$('#grammar').value=updateGrammarForm($('#grammar').value,d.grammarForm);grammarPreview();}return;}if('svToggle'in d){const panel=b.closest('.grammar-panel'),full=panel?.querySelector('.grammar-full'),core=panel?.querySelector('.grammar-sv');if(full&&core){const show=core.hidden;core.hidden=!show;full.hidden=show;b.textContent=show?'전체 성분 보기':'주어·동사만 보기';b.setAttribute('aria-pressed',String(show));}return;}if(d.structureReview&&STRUCTURE_MODES.includes(d.structureReview)){startStructure(d.structureReview,structureMistakes(d.structureReview));return;}if(d.structure){structureAction(d);return;}if('ipaFill'in d){ipaFillForm();return;}if(d.cloud){cloudAction(d);return;}if(d.speakExample){const x=find(d.speakExample);if(x?.exampleEn)speak(x.exampleEn);return;}if(d.speakEntry){const x=find(d.speakEntry);if(x)speak(x.en);return;}if(d.nav){navigate(d.nav);return;}if(d.addMode){setAddMode(d.addMode);return;}if('batchPreview'in d){prepareBatch(registrationRows(addMode==='ocr'?ocrText:bulkText));return;}if('batchAdd'in d){if(batchRows.length>=MAX_BATCH){toast('최대 '+MAX_BATCH+'개까지 등록할 수 있어요.');return;}batchRows.push(makeBatchRow('','',type));renderBatchReview();return;}if(d.batchSelect){batchRows.forEach(r=>r.selected=d.batchSelect==='all');renderBatchReview();return;}if('batchSave'in d){commitBatch();return;}if(d.type){type=d.type;if(page==='add'&&addMode!=='direct'&&!editId){splitMode=addMode==='ocr'?(type==='sentence'?'sentencecards':'cards'):'lines';batchRows=[];renderAdd();return;}bookPage=0;cover={left:false,right:true};if(page==='add'&&!editId){let f=$('#entry-form');if(f){const v=Object.fromEntries(new FormData(f));render();for(const k of ['en','ko','pron','memo','exampleEn','exampleKo','grammar','posOverride'])if($('#'+k))$('#'+k).value=v[k]??'';return;}}render();return;}if(d.cover){cover[d.cover]=!cover[d.cover];renderBook();return;}if(d.pg){bookPage+=Number(d.pg);renderBook();return;}if(d.edit){edit(d.edit);return;}if(d.delete){let x=find(d.delete);if(x&&confirm('이 표현을 삭제할까요?')){data.entries=data.entries.filter(z=>z.id!==x.id);save();navigate('search');toast('삭제했어요.');}return;}if('clearSearch'in d){query='';renderSearch();return;}if('photoRemove'in d){photo='';$('#photo-preview').innerHTML='';return;}if(d.quiz){startQuiz(d.quiz);return;}if(d.option!==undefined){checkQuiz(d.option);return;}if(d.q&&quiz){let q=quiz,x=qCurrent();if(d.q==='back'){stop();quiz=null;render();return;}if(d.q==='retry'){startQuiz(q.mode,q.miss.map(find).filter(Boolean));return;}if(d.q==='flip'){q.flipped=!q.flipped;renderQuiz();return;}if(d.q==='direction'){q.reverse=!q.reverse;q.flipped=false;renderQuiz();return;}if(d.q==='speak'&&x){speak(x.en);return;}if(d.q==='known'){nextQuiz(true);return;}if(d.q==='miss'){nextQuiz(false);return;}if(d.q==='next'){nextQuiz();return;}if(d.q==='graded'){nextQuiz(q.right);return;}if(d.q==='auto'){if(timer!==null){stop();renderQuiz();}else{timer=setInterval(()=>{if(!quiz||quiz.mode!=='blink'){stop();return;}if(!quiz.flipped){quiz.flipped=true;renderQuiz();}else nextQuiz();},Number(data.settings.interval)*1000);renderQuiz();}return;}}
 if(d.month){let date=new Date(year,month+Number(d.month),1);year=date.getFullYear();month=date.getMonth();selected=dayKey(date);renderCalendar();return;}if(d.date){selected=d.date;renderCalendar();return;}if('posRefresh'in d){const words=entries('word'),known=words.filter(x=>posCodes(x).length).length;toast(known+' / '+words.length+'개 품사를 표시할 수 있어요.');navigate('book');type='word';render();return;}if('backup'in d){download('meow-note-'+today()+'.json',JSON.stringify(data,null,2),'application/json');return;}if('csv'in d){let rows=[['종류','영어','한국어','발음','메모','날짜','암기 완료','예문','예문 해석','문장 구조 분석','동사 구분','품사 설정'],...data.entries.map(x=>[x.type,x.en,x.ko,x.pron,x.memo,x.date,x.done?'Y':'N',x.exampleEn||'',x.exampleKo||'',x.grammar||'',verbFull[normalizeVerb(x.verbType)]||'',storedPos(x)])];download('meow-note-'+today()+'.csv','\ufeff'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n'),'text/csv;charset=utf-8');return;}if('clearSamples'in d&&confirm('예시 표현만 삭제할까요? 직접 등록한 표현은 유지됩니다.')){data.entries=data.entries.filter(x=>!x.sample);save();toast('예시 표현을 삭제했어요.');renderSettings();}});
 document.addEventListener('input',e=>{if(handleBatchEdit(e.target))return;if(e.target.id==='batch-source'){if(addMode==='ocr')ocrText=e.target.value;else bulkText=e.target.value;if(batchRows.length){batchRows=[];renderBatchReview();}return;}if(e.target.id==='search'){query=e.target.value;renderResults();}if(e.target.id==='en')$('#lookup').href=dict(e.target.value);if(['en','ko','exampleEn','grammar','posOverride'].includes(e.target.id)){if($('#pos-hint'))$('#pos-hint').textContent=posHint({en:$('#en').value,ko:$('#ko').value,posOverride:$('#posOverride').value});grammarPreview();}if(e.target.name==='answer'&&quiz)quiz.answer=e.target.value;});
 document.addEventListener('change',async e=>{let t=e.target;const actionEpoch=cloudEpoch;if(handleBatchEdit(t))return;if(t.id==='batch-split'){splitMode=t.value;if(batchRows.length){batchRows=[];renderBatchReview();}return;}if(t.id==='batch-file'){await importBatchFile(t.files?.[0]);return;}if(t.id==='ocr-camera'||t.id==='ocr-gallery'){await scanPhoto(t.files?.[0]);return;}if(t.dataset.done){let x=find(t.dataset.done);if(x){x.done=t.checked;if(t.checked)log('review',1);else save();renderBook();}return;}if(t.id==='scope'){scope=t.value;if(page==='quiz'&&!quiz)renderQuiz();return;}if(t.id==='show-ipa'){data.settings.showIpa=t.checked;save();return;}if(t.id==='lang'||t.id==='rate'||t.id==='interval'){data.settings[t.id]=t.id==='lang'?t.value:Number(t.value);save();return;}if(t.id==='photo'&&t.files?.[0]){let f=t.files[0];if(!f.type.startsWith('image/')){toast('이미지 파일을 선택해 주세요.');return;}if(f.size>1.5*1024*1024){toast('1.5MB 이하 이미지를 선택해 주세요.');t.value='';return;}let reader=new FileReader();reader.onload=()=>{if(actionEpoch!==cloudEpoch||!$('#photo-preview'))return;photo=String(reader.result);$('#photo-preview').innerHTML='<img class="attached" src="'+esc(photo)+'" alt="첨부 사진"><button type="button" class="quiet" data-photo-remove>사진 삭제</button>';};reader.readAsDataURL(f);return;}if(t.id==='restore'&&t.files?.[0]){try{let obj=JSON.parse(await t.files[0].text());if(actionEpoch!==cloudEpoch)return;if(!Array.isArray(obj.entries)||!obj.entries.every(x=>typeof x.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(x.id)&&typeof x.en==='string'&&typeof x.ko==='string'&&['word','sentence'].includes(x.type))||!Array.isArray(obj.events))throw Error('invalid');if(!confirm('현재 데이터를 이 백업으로 교체할까요?'))return;data={...data,entries:obj.entries.map(x=>({id:x.id,type:x.type,en:x.en,ko:x.ko,pron:String(x.pron||''),memo:String(x.memo||''),exampleEn:String(x.exampleEn||''),exampleKo:String(x.exampleKo||''),grammar:String(x.grammar||''),posOverride:storedPos(x),verbType:normalizeVerb(x.verbType),date:/^\d{4}-\d{2}-\d{2}$/.test(x.date)?x.date:today(),done:!!x.done,sample:!!x.sample,photo:typeof x.photo==='string'&&/^data:image\/(png|jpeg|webp|gif);base64,/.test(x.photo)?x.photo:''})),events:obj.events.filter(x=>x&&/^\d{4}-\d{2}-\d{2}$/.test(x.date)&&typeof x.kind==='string'&&Number.isFinite(x.count)),settings:{rate:[.65,.85,1].includes(obj.settings?.rate)?obj.settings.rate:.85,lang:obj.settings?.lang==='en-GB'?'en-GB':'en-US',interval:[2,3,5].includes(obj.settings?.interval)?obj.settings.interval:3,showIpa:obj.settings?.showIpa!==false}};if(save()){toast('복원했어요.');navigate('book');}}catch{toast('올바른 MEOW NOTE 백업 파일을 선택해 주세요.');}}});
