@@ -22,9 +22,184 @@ let data={entries:initial,events:[],settings:{rate:.85,lang:'en-US',interval:3}}
 try{const raw=localStorage.getItem(STORE);if(raw){const d=JSON.parse(raw);if(Array.isArray(d.entries)&&Array.isArray(d.events))data={...data,...d,settings:{...data.settings,...d.settings}};}}catch{}
 let page='book',type='word',bookPage=0,cover={left:false,right:true},query='',scope='all',editId=null,photo='',quiz=null,timer=null,month=new Date().getMonth(),year=new Date().getFullYear(),selected=today();
 let toastTimer;
+/* MEOW NOTE: per-account local cache and optimistic per-record cloud sync.
+   Supabase only receives data after sign-in; guest records require an explicit import. */
+const CLOUD_URL='https://xzwvqgsbyfzxggsmjgns.supabase.co';
+const CLOUD_KEY='sb_publishable_rQHQTH-JAU1D4zJIIGxQLQ_EbjR-RJn';
+const CLOUD_RETURN='https://rere0990.github.io/meow-note/';
+const CLOUD_TABLE='meow_note_records', CLOUD_DEFAULTS={rate:.85,lang:'en-US',interval:3};
+let cloudClient=null, cloudAccount=null, cloudCache=null, cloudShadow=null, cloudTimer=null, cloudBusy=false, cloudReady=false, cloudError='', cloudLast='', cloudEpoch=0, cloudInitPromise=null;
+const cloudClone=x=>JSON.parse(JSON.stringify(x));
+const cloudKey=(kind,id)=>kind+':'+id;
+const cloudStore=id=>STORE+':account:'+id;
+function cloudEmpty(){return {entries:[],events:[],settings:{...CLOUD_DEFAULTS}};}
+function cloudGuest(){try{const raw=JSON.parse(localStorage.getItem(STORE)||'null');if(raw&&Array.isArray(raw.entries)&&Array.isArray(raw.events))return {...raw,settings:{...CLOUD_DEFAULTS,...raw.settings}};}catch{}return {entries:cloudClone(initial),events:[],settings:{...CLOUD_DEFAULTS}};}
+function cloudEventIds(d){for(const e of d.events){if(!e.id)e.id=uid();}}
+function cloudRecords(d){
+ cloudEventIds(d);const out={};
+ for(const x of d.entries)out[cloudKey('entry',x.id)]={record_type:'entry',record_id:x.id,payload:cloudClone(x),deleted:false};
+ for(const x of d.events)out[cloudKey('event',x.id)]={record_type:'event',record_id:x.id,payload:cloudClone(x),deleted:false};
+ out['settings:preferences']={record_type:'settings',record_id:'preferences',payload:cloudClone(d.settings),deleted:false};
+ return out;
+}
+function cloudSame(a,b){if(!a||!b)return !a&&!b;const canonical=x=>x&&typeof x==='object'?(Array.isArray(x)?x.map(canonical):Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])]))):x;return a.deleted===b.deleted&&(a.deleted||JSON.stringify(canonical(a.payload))===JSON.stringify(canonical(b.payload)));}
+function cloudLoadCache(id){try{const r=JSON.parse(localStorage.getItem(cloudStore(id))||'null');if(r&&r.remote&&r.pending&&r.conflicts)return r;}catch{}return {remote:{},pending:{},conflicts:{}};}
+function cloudPersist(){if(!cloudAccount||!cloudCache)return false;try{localStorage.setItem(cloudStore(cloudAccount.id),JSON.stringify(cloudCache));return true;}catch{cloudError='기기 저장 공간 부족 · 백업이 필요해요.';cloudPaint();return false;}}
+function cloudView(){
+ const d=cloudEmpty(), all={...cloudCache.remote,...cloudCache.pending}, oldOrder=new Map(data.entries.map((x,i)=>[x.id,i]));
+ for(const r of Object.values(all)){if(!r||r.deleted||!r.payload)continue;const p=cloudClone(r.payload);if(r.record_type==='entry'&&typeof p.en==='string'&&typeof p.ko==='string'&&['word','sentence'].includes(p.type)){p.id=r.record_id;d.entries.push(p);}else if(r.record_type==='event'&&typeof p.date==='string'&&typeof p.kind==='string'&&Number.isFinite(p.count)){p.id=r.record_id;d.events.push(p);}else if(r.record_type==='settings')d.settings={...CLOUD_DEFAULTS,...p};}
+ d.entries.sort((a,b)=>(oldOrder.get(a.id)??1e9)-(oldOrder.get(b.id)??1e9)||String(a.date||'').localeCompare(String(b.date||'')));
+ data=d;cloudShadow=cloudRecords(data);
+}
+function cloudCapture(){
+ if(!cloudAccount||!cloudCache)return false;
+ const next=cloudRecords(data), old=cloudShadow||{}, beforePending=cloudClone(cloudCache.pending), keys=new Set([...Object.keys(old),...Object.keys(next)]);
+ for(const k of keys){
+   const a=old[k],b=next[k];if(cloudSame(a,b))continue;
+   const current=cloudCache.pending[k],remote=cloudCache.remote[k];
+   const value=b||{record_type:a.record_type,record_id:a.record_id,payload:{},deleted:true};
+   // A failed/unsent new insert that is then removed need not reach the server.
+   if(value.deleted&&!remote&&!current){continue;}
+   cloudCache.pending[k]={...value,base:current?current.base:remote?.updated_at||null,stamp:uid()};
+ }
+ const ok=cloudPersist();if(!ok){cloudCache.pending=beforePending;cloudShadow=old;return false;}cloudShadow=next;cloudPaint();cloudSchedule(350);return true;
+}
+function cloudStatus(){
+ if(!cloudReady)return '로그인 준비 중';
+ if(!cloudAccount)return cloudError||'이 기기에만 저장 중';
+ if(cloudError)return cloudError;
+ const conflicts=Object.keys(cloudCache.conflicts).length,pending=Object.keys(cloudCache.pending).length;
+ if(conflicts)return '동기화 충돌 '+conflicts+'건 · 설정에서 확인';
+ if(cloudBusy)return '동기화 중…';
+ if(pending)return '동기화 대기 '+pending+'건';
+ return cloudLast?'동기화 완료 · '+cloudLast:'계정에 연결됨';
+}
+function cloudPaint(){
+ const el=$('#cloud-bar');if(!el)return;
+ const status=cloudStatus(),email=cloudAccount?.email||'Google 계정';
+ el.innerHTML=cloudAccount?'<div class="cloud-main"><span class="cloud-dot '+(!cloudError&&!Object.keys(cloudCache.conflicts).length?'ok':'')+'"></span><div><b>'+esc(email)+'</b><small role="status">'+esc(status)+'</small></div></div><button data-cloud="sync" class="cloud-btn" '+(cloudBusy?'disabled':'')+'>동기화</button><button data-nav="settings" class="cloud-btn">계정</button>':'<div class="cloud-main">'+image('cat','','cloud-cat')+'<div><b>나의 단어장</b><small role="status">'+esc(status)+'</small></div></div><button data-cloud="login" class="cloud-btn login" '+(!cloudReady?'disabled':'')+'>Google 로그인</button>';
+}
+function cloudInfo(){
+ if(!cloudAccount)return '<section class="account-panel"><h2>내 계정</h2><p>구글 계정으로 연결하면 다른 기기에서도 같은 단어장을 사용할 수 있어요.</p><button class="control primary wide" data-cloud="login" '+(!cloudReady?'disabled':'')+'>Google 계정으로 시작하기</button><p class="tiny">로그인 없이 공부한 기록은 이 브라우저에 유지돼요.</p></section>';
+ const conflicts=Object.entries(cloudCache.conflicts),guest=cloudGuest(),count=guest.entries.filter(x=>!x.sample).length;
+ const rows=conflicts.map(([k,r])=>{const p=cloudCache.pending[k],title=p?.payload?.en||r?.payload?.en||p?.record_type||'학습 기록';return '<div class="cloud-conflict"><b>'+esc(title)+'</b><p class="tiny">내 기기: '+esc(p?.deleted?'삭제':p?.payload?.ko||p?.payload?.kind||'변경 내용')+'<br>서버: '+esc(!r||r.deleted?'삭제':r.payload?.ko||r.payload?.kind||'변경 내용')+'</p><div class="actions"><button class="control" data-cloud="remote" data-cloud-key="'+esc(k)+'">서버 내용 유지</button><button class="control" data-cloud="local" data-cloud-key="'+esc(k)+'">내 변경 유지</button></div></div>';}).join('');
+ return '<section class="account-panel"><h2>내 계정</h2><p>'+esc(cloudAccount.email||'Google 계정')+'</p><p class="tiny">'+esc(cloudStatus())+'</p><div class="settings-list"><button class="control" data-cloud="sync">지금 동기화</button><button class="control" data-cloud="import">이 기기의 기존 단어 가져오기 ('+count+'개)</button><button class="control" data-cloud="logout">로그아웃</button></div><p class="tiny">기존 단어를 가져오면 같은 계정에 추가돼요. 이 기기의 비로그인 기록은 지워지지 않아요.</p>'+ (conflicts.length?'<h3>동시에 변경된 기록</h3><p class="tiny">두 기기에서 같은 기록을 바꿨어요. 유지할 내용을 선택해 주세요.</p>'+rows:'')+'</section>';
+}
+function cloudInstall(){
+ const el=document.createElement('div');el.id='cloud-bar';el.className='cloud-bar';const mast=$('.mast');if(mast)mast.after(el);
+ const sty=document.createElement('style');sty.textContent='.cloud-bar{display:flex;align-items:center;gap:6px;background:var(--page);padding:0 21px 10px;font-family:Pretendard,system-ui,sans-serif}.cloud-main{min-width:0;flex:1;display:flex;align-items:center;gap:6px}.cloud-main div{min-width:0}.cloud-main b,.cloud-main small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cloud-main b{font-size:.82rem;font-weight:600}.cloud-main small{font-size:.7rem;color:#626a60;margin-top:3px}.cloud-cat{width:26px;height:26px;object-fit:contain}.cloud-dot{width:8px;height:8px;border-radius:100%;background:#cc9b63;flex:none}.cloud-dot.ok{background:#789669}.cloud-btn{border:1px solid #aeb8a8;border-radius:7px;padding:7px 9px;font-size:.75rem;white-space:nowrap;background:#ffffffb8;min-height:35px;color:#283327}.cloud-btn.login{background:#fff;color:#252f24}.account-panel{background:#fff;border:1px solid #dbe0d6;border-radius:12px;padding:15px;margin:0 0 18px}.account-panel h2{font-size:1.03rem;margin:0 0 8px}.account-panel p{font-size:.85rem;line-height:1.5;margin:8px 0}.account-panel .tiny{font-size:.74rem}.cloud-conflict{border-top:1px solid #dbe0d6;padding:10px 0}.cloud-conflict b{font-size:.9rem}.cloud-conflict .control{font-size:.75rem}.cloud-btn:disabled{opacity:.55}';document.head.append(sty);cloudPaint();
+ window.addEventListener('online',()=>cloudSchedule(0));window.addEventListener('focus',()=>cloudSchedule(0));document.addEventListener('visibilitychange',()=>{if(!document.hidden)cloudSchedule(0);});setInterval(()=>{if(!document.hidden)cloudSchedule(0)},25000);
+}
+function cloudSchedule(ms=400){if(!cloudAccount||!cloudClient||cloudBusy)return;clearTimeout(cloudTimer);cloudTimer=setTimeout(cloudSync,ms);}
+function cloudSafePage(){return page!=='add'&&!(page==='quiz'&&quiz);}
+function cloudRefreshPage(){if(cloudSafePage()){render();}cloudPaint();}
+function cloudMergeRows(list){
+ const remote={};for(const r of list)remote[cloudKey(r.record_type,r.record_id)]=r;
+ for(const [k,p] of Object.entries(cloudCache.pending)){
+   const r=remote[k]||null;
+   if(r&&cloudSame(p,r)){delete cloudCache.pending[k];delete cloudCache.conflicts[k];continue;}
+   if((r?.updated_at||null)!==p.base){cloudCache.conflicts[k]=r||{missing:true,deleted:true};}else delete cloudCache.conflicts[k];
+ }
+ cloudCache.remote=remote;
+}
+async function cloudFetchRows(id,epoch){
+ const rows=[];for(let offset=0;;offset+=200){if(epoch!==cloudEpoch)throw Error('계정 변경');
+  const {data:part,error}=await cloudClient.from(CLOUD_TABLE).select('record_type,record_id,payload,deleted,updated_at').eq('user_id',id).order('record_type').order('record_id').range(offset,offset+199);
+  if(error)throw error;rows.push(...(part||[]));if((part||[]).length<200)break;
+ }return rows;
+}
+async function cloudSync(){
+ if(!cloudClient||!cloudAccount||cloudBusy||!cloudSafePage())return;
+ const epoch=cloudEpoch,id=cloudAccount.id;cloudBusy=true;cloudError='';cloudPaint();
+ try{
+   const list=await cloudFetchRows(id,epoch);if(epoch!==cloudEpoch||!cloudSafePage())return;
+   cloudMergeRows(list);cloudView();if(!cloudPersist())return;cloudRefreshPage();
+   for(const [k,p] of Object.entries(cloudCache.pending)){
+     if(epoch!==cloudEpoch||!cloudSafePage())break;
+     if(Object.hasOwn(cloudCache.conflicts,k))continue;
+     const row={record_type:p.record_type,record_id:p.record_id,payload:p.deleted?{}:p.payload,deleted:!!p.deleted};
+     let result;
+     if(p.base){result=await cloudClient.from(CLOUD_TABLE).update({payload:row.payload,deleted:row.deleted}).eq('user_id',id).eq('record_type',p.record_type).eq('record_id',p.record_id).eq('updated_at',p.base).select('record_type,record_id,payload,deleted,updated_at');}
+     else {result=await cloudClient.from(CLOUD_TABLE).insert({...row,user_id:id}).select('record_type,record_id,payload,deleted,updated_at');}
+     if(epoch!==cloudEpoch)return;
+     if(result.error&&result.error.code!=='23505')throw result.error;
+     const saved=result.data?.[0];
+     if(!saved){
+       // The server changed between fetch and write. Read it again on the next pass.
+       cloudError='다른 기기에서 변경됨 · 다시 동기화해 주세요.';break;
+     }
+     cloudCache.remote[k]=saved;
+     if(cloudCache.pending[k]?.stamp===p.stamp)delete cloudCache.pending[k];
+     else if(cloudCache.pending[k])cloudCache.pending[k].base=saved.updated_at;
+     delete cloudCache.conflicts[k];if(!cloudPersist())break;
+   }
+   if(epoch!==cloudEpoch)return;
+   if(cloudSafePage()){cloudView();if(!cloudPersist())return;cloudRefreshPage();}
+   if(!cloudError)cloudLast=new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'});
+ }catch(err){if(epoch===cloudEpoch){cloudError='동기화 실패 · 기기에 변경사항 보관 중';console.warn('MEOW NOTE sync',err?.code||err?.message||'error');}}
+ finally{if(epoch===cloudEpoch){cloudBusy=false;cloudPaint();if(page==='settings')renderSettings();if(!cloudError&&Object.keys(cloudCache.pending).some(k=>!Object.hasOwn(cloudCache.conflicts,k))&&cloudSafePage())cloudSchedule(500);}}
+}
+function cloudSwitch(session){
+ const user=session?.user||null;
+ if((user?.id||null)===(cloudAccount?.id||null)){cloudReady=true;cloudError='';cloudPaint();return;}
+ // End active forms, quizzes and OCR before changing the visible account.
+ stop();resetRegistration();editId=null;photo='';quiz=null;query='';bookPage=0;page='book';type='word';cover={left:false,right:true};
+ clearTimeout(cloudTimer);cloudEpoch++;cloudBusy=false;cloudError='';cloudLast='';
+ cloudAccount=user;cloudReady=true;
+ if(user){cloudCache=cloudLoadCache(user.id);data=cloudEmpty();cloudView();cloudPersist();}
+ else{cloudCache=null;cloudShadow=null;data=cloudGuest();}
+ render();cloudPaint();if(user)cloudSchedule(0);
+}
+function cloudInit(){
+ if(cloudInitPromise)return cloudInitPromise;cloudReady=false;cloudPaint();
+ cloudInitPromise=new Promise((resolve,reject)=>{
+  if(globalThis.supabase?.createClient){resolve(globalThis.supabase);return;}
+  const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';s.async=true;
+  const timeout=setTimeout(()=>{s.remove();reject(Error('timeout'));},15000);
+  s.onload=()=>{clearTimeout(timeout);globalThis.supabase?.createClient?resolve(globalThis.supabase):reject(Error('SDK'));};
+  s.onerror=()=>{clearTimeout(timeout);s.remove();reject(Error('network'));};document.head.append(s);
+ }).then(lib=>{
+  cloudClient=lib.createClient(CLOUD_URL,CLOUD_KEY,{auth:{flowType:'pkce',persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+  cloudClient.auth.onAuthStateChange((event,session)=>{setTimeout(()=>cloudSwitch(session),0);});
+  // INITIAL_SESSION is issued by the SDK; time out only the initial display.
+  setTimeout(()=>{if(!cloudReady){cloudReady=true;cloudError='로그인 연결을 확인해 주세요.';cloudPaint();}},12000);
+ }).catch(()=>{cloudReady=true;cloudError='로그인 연결 실패 · 다시 시도 가능';cloudInitPromise=null;cloudPaint();});return cloudInitPromise;
+}
+async function cloudLogin(){
+ if(cloudAccount)return;
+ if(!cloudClient){await cloudInit();if(!cloudClient){toast('인터넷 연결을 확인해 주세요.');return;}}
+ try{const {error}=await cloudClient.auth.signInWithOAuth({provider:'google',options:{redirectTo:CLOUD_RETURN,queryParams:{prompt:'select_account'}}});if(error)throw error;}catch{toast('로그인을 시작하지 못했어요. Google 연결 설정을 확인해 주세요.');}
+}
+async function cloudLogout(){
+ if(!cloudAccount||!cloudClient)return;
+ if(Object.keys(cloudCache.pending).length&&!confirm('아직 동기화되지 않은 변경사항은 이 계정의 기기 저장 공간에 남아요. 로그아웃할까요?'))return;
+ const {error}=await cloudClient.auth.signOut({scope:'local'});if(error)toast('로그아웃하지 못했어요. 다시 시도해 주세요.');
+}
+function cloudImport(){
+ if(!cloudAccount||!cloudCache)return;
+ if(cloudBusy||!cloudLast){toast('먼저 계정 동기화가 완료된 뒤 가져와 주세요.');cloudSchedule(0);return;}
+ const guest=cloudGuest();cloudEventIds(guest);
+ const existing=new Set(data.entries.map(batchKey)), ids=new Set(data.entries.map(x=>x.id)),events=new Set(data.events.map(x=>x.id));
+ const add=guest.entries.filter(x=>!x.sample&&!ids.has(x.id)&&!existing.has(batchKey(x))&&!cloudCache.remote[cloudKey('entry',x.id)]&&!cloudCache.pending[cloudKey('entry',x.id)]);
+ const newEvents=guest.events.filter(x=>!events.has(x.id)&&!cloudCache.remote[cloudKey('event',x.id)]&&!cloudCache.pending[cloudKey('event',x.id)]);
+ if(!add.length&&!newEvents.length){toast('새로 가져올 기존 기록이 없어요.');return;}
+ if(!confirm('이 브라우저의 기존 단어·문장 '+add.length+'개와 학습 기록 '+newEvents.length+'개를 '+(cloudAccount.email||'현재 계정')+'에 추가할까요? 기존 기록은 그대로 남아요.'))return;
+ try{localStorage.setItem(STORE,JSON.stringify(guest));}catch{toast('기존 기록 백업 후 다시 시도해 주세요.');return;}
+ data.entries.push(...cloudClone(add));data.events.push(...cloudClone(newEvents));if(save()){toast(add.length+'개 표현 가져오기 완료 · 동기화 예정');cloudRefreshPage();}
+}
+function cloudResolve(kind,key){
+ if(!cloudAccount||!cloudCache||!Object.hasOwn(cloudCache.conflicts,key))return;
+ const p=cloudCache.pending[key],r=cloudCache.remote[key];
+ if(kind==='remote'){if(!confirm('이 기록의 내 변경사항 대신 서버 내용을 유지할까요?'))return;delete cloudCache.pending[key];}
+ else{if(!confirm('서버에 있는 이 기록을 내 변경사항으로 업데이트할까요?'))return;if(p){p.base=r?.updated_at||null;p.stamp=uid();}}
+ delete cloudCache.conflicts[key];cloudView();cloudPersist();cloudRefreshPage();cloudSchedule(0);
+}
+function cloudAction(d){switch(d.cloud){case 'login':cloudLogin();break;case 'logout':cloudLogout();break;case 'sync':cloudSync();break;case 'import':cloudImport();break;case 'remote':case 'local':cloudResolve(d.cloud,d.cloudKey);break;}}
+
+
 function toast(message){$('#toast').className='toast';$('#toast').textContent=message;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{$('#toast').textContent='';},2700);}
-function save(){try{localStorage.setItem(STORE,JSON.stringify(data));return true;}catch{toast('저장 공간이 부족하거나 저장을 지원하지 않는 환경이에요. 백업을 내려받아 주세요.');return false;}}
-function log(kind,count=1){data.events.push({date:today(),kind,count});save();}
+function save(){if(cloudAccount)return cloudCapture();cloudEventIds(data);try{localStorage.setItem(STORE,JSON.stringify(data));return true;}catch{toast('저장 공간이 부족하거나 저장을 지원하지 않는 환경이에요. 백업을 내려받아 주세요.');return false;}}
+function log(kind,count=1){data.events.push({id:uid(),date:today(),kind,count});save();}
 function entries(t=type){return data.entries.filter(x=>x.type===t);}
 function find(id){return data.entries.find(x=>x.id===id);}
 const PAGE_NAMES={book:'암기장',search:'검색',add:'등록',quiz:'퀴즈',calendar:'발자국'};
@@ -33,7 +208,7 @@ function tabs(){return '<div class="segment" role="group" aria-label="기록 종
 function heading(title,sub='',extra=''){return '<div class="heading"><div><h1>'+title+'</h1>'+(sub?'<p>'+sub+'</p>':'')+'</div>'+extra+'</div>';}
 function renderNav(){navEl.innerHTML=Object.keys(PAGE_NAMES).map(k=>'<button class="nav-btn '+(k===page?'active':'')+'" data-nav="'+k+'" '+(k===page?'aria-current="page"':'')+'>'+image(NAV_IMG[k])+'<span>'+PAGE_NAMES[k]+'</span></button>').join('');}
 function stop(){if(timer!==null){clearInterval(timer);timer=null;}if('speechSynthesis'in window)window.speechSynthesis.cancel();}
-function navigate(p){stop();page=p;quiz=null;if(p==='add'){editId=null;photo='';resetRegistration();}render();window.scrollTo({top:0,behavior:'instant'});}
+function navigate(p){stop();page=p;quiz=null;if(p==='add'){editId=null;photo='';resetRegistration();}render();window.scrollTo({top:0,behavior:'instant'});cloudSchedule(400);}
 function render(){app.dataset.nav=page;app.dataset.qmode=quiz?.mode??'';renderNav();if(page==='book')renderBook();else if(page==='add')renderAdd();else if(page==='search')renderSearch();else if(page==='quiz')renderQuiz();else if(page==='calendar')renderCalendar();else renderSettings();}
 function flap(side,label){return '<button class="flap '+side+'" data-cover="'+side+'" aria-label="'+(side==='left'?'영어':'한국어 뜻')+' 열기">'+image('cat')+'<strong>'+label+'</strong><small>열기</small></button>';}
 function controls(){return '<div class="cover-controls">'+['left','right'].map((s,i)=>'<button data-cover="'+s+'" aria-pressed="'+cover[s]+'" class="'+(cover[s]?'closed':'')+'">'+(i?'뜻':'영어')+' '+(cover[s]?'열기':'덮기')+'</button>').join('')+'</div>';}
@@ -412,15 +587,15 @@ else{html+='<div class="question" style="min-height:220px">'+image(q.mode==='dic
 if(q.checked)html+='<div class="quiz-feedback '+(q.right?'correct':'wrong')+'" role="status"><strong>'+(q.right?'정답이에요!':'저장된 정답')+'</strong><br>'+(q.mode==='grammar'?esc(q.target.phrase)+' · '+esc(q.target.role):esc(x.en)+'<br>'+esc(x.ko))+(q.mode==='writing'&&!q.right?'<br><small>다른 올바른 표현도 있을 수 있어요.</small>':'')+'</div><button class="control primary" data-q="graded">다음 문제</button>';main.innerHTML=html+'</div>';}
 const paw=()=>'<span class="paw" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>';
 function renderCalendar(){const first=new Date(year,month,1).getDay(),count=new Date(year,month+1,0).getDate(),ym=year+'-'+String(month+1).padStart(2,'0')+'-';let recorded=d=>data.entries.filter(x=>!x.sample&&x.date===d).length,studied=d=>data.events.filter(e=>e.date===d&&['quiz','review'].includes(e.kind)).reduce((a,e)=>a+e.count,0);main.innerHTML=heading('나의 공부 발자국','공부한 날짜에 작은 발자국이 남아요.')+'<div class="calendar"><div class="month"><button data-month="-1" aria-label="이전 달">‹</button><strong>'+year+'.'+String(month+1).padStart(2,'0')+'</strong><button data-month="1" aria-label="다음 달">›</button></div><div class="days">'+['일','월','화','수','목','금','토'].map(d=>'<span class="weekday">'+d+'</span>').join('')+Array(first).fill('<span></span>').join('')+Array.from({length:count},(_,i)=>{let d=i+1,k=ym+String(d).padStart(2,'0'),marked=recorded(k)||studied(k);return '<button data-date="'+k+'" class="day '+(k===selected?'selected ':'')+(marked?'marked':'')+'" aria-label="'+k+(marked?', 학습 기록 있음':'')+'">'+d+(marked?paw():'')+'</button>';}).join('')+'</div></div><div class="calendar-msg">'+image('calendar')+'<span>기록하거나 퀴즈를 완료하면 발자국을 남겨요.</span></div><div class="day-detail"><h2>'+selected.replaceAll('-','.')+'</h2><p>등록한 표현 '+recorded(selected)+'개</p><p>복습·퀴즈 학습 '+studied(selected)+'개</p>'+data.entries.filter(x=>!x.sample&&x.date===selected).map(x=>'<div class="listitem"><div><h3>'+anchor(x.en)+'</h3><p>'+esc(x.ko)+'</p></div><button class="edit" data-edit="'+x.id+'">수정</button></div>').join('')+'</div>';}
-function renderSettings(){main.innerHTML=heading('설정','나의 학습 데이터를 관리해요.')+'<div class="settings-row"><div><h2>영어 음성</h2><p>발음과 받아쓰기</p></div><select id="lang" class="control"><option value="en-US" '+(data.settings.lang==='en-US'?'selected':'')+'>미국식</option><option value="en-GB" '+(data.settings.lang==='en-GB'?'selected':'')+'>영국식</option></select></div><div class="settings-row"><div><h2>발음 속도</h2><p>브라우저가 지원하는 경우</p></div><select id="rate" class="control">'+[.65,.85,1].map(n=>'<option value="'+n+'" '+(data.settings.rate===n?'selected':'')+'>'+n+'배</option>').join('')+'</select></div><div class="settings-row"><h2>깜빡이 표시 간격</h2><select id="interval" class="control">'+[2,3,5].map(n=>'<option value="'+n+'" '+(data.settings.interval===n?'selected':'')+'>'+n+'초</option>').join('')+'</select></div><div class="section-gap"><h2>품사 자동 검색</h2><p class="subtext">기존 단어도 내장 검색 목록으로 표시해요. 직접 선택한 품사는 유지됩니다.</p><button class="control wide" data-pos-refresh>기존 단어 품사 확인</button></div><div class="section-gap"><h2>백업 및 복원</h2><p class="subtext" style="margin:8px 0 13px">기록은 현재 기기의 브라우저에 저장돼요. 다른 기기로 옮기거나 브라우저 데이터를 삭제하기 전 백업해 주세요.</p><div class="settings-list"><button class="control primary" data-backup>JSON 백업 다운로드</button><button class="control" data-csv>CSV 단어·문장 다운로드</button><label class="field"><span>백업 파일 복원</span><input id="restore" type="file" accept=".json,application/json"></label><button class="control danger" data-clear-samples>예시 표현 삭제</button></div></div><div class="section-gap"><p class="tiny">MEOW NOTE · 품사 & 문장구조 v7</p></div>';}
+function renderSettings(){main.innerHTML=heading('설정','나의 학습 데이터를 관리해요.')+cloudInfo()+'<div class="settings-row"><div><h2>영어 음성</h2><p>발음과 받아쓰기</p></div><select id="lang" class="control"><option value="en-US" '+(data.settings.lang==='en-US'?'selected':'')+'>미국식</option><option value="en-GB" '+(data.settings.lang==='en-GB'?'selected':'')+'>영국식</option></select></div><div class="settings-row"><div><h2>발음 속도</h2><p>브라우저가 지원하는 경우</p></div><select id="rate" class="control">'+[.65,.85,1].map(n=>'<option value="'+n+'" '+(data.settings.rate===n?'selected':'')+'>'+n+'배</option>').join('')+'</select></div><div class="settings-row"><h2>깜빡이 표시 간격</h2><select id="interval" class="control">'+[2,3,5].map(n=>'<option value="'+n+'" '+(data.settings.interval===n?'selected':'')+'>'+n+'초</option>').join('')+'</select></div><div class="section-gap"><h2>품사 자동 검색</h2><p class="subtext">기존 단어도 내장 검색 목록으로 표시해요. 직접 선택한 품사는 유지됩니다.</p><button class="control wide" data-pos-refresh>기존 단어 품사 확인</button></div><div class="section-gap"><h2>백업 및 복원</h2><p class="subtext" style="margin:8px 0 13px">기록은 현재 기기의 브라우저에 저장돼요. 다른 기기로 옮기거나 브라우저 데이터를 삭제하기 전 백업해 주세요.</p><div class="settings-list"><button class="control primary" data-backup>JSON 백업 다운로드</button><button class="control" data-csv>CSV 단어·문장 다운로드</button><label class="field"><span>백업 파일 복원</span><input id="restore" type="file" accept=".json,application/json"></label><button class="control danger" data-clear-samples>예시 표현 삭제</button></div></div><div class="section-gap"><p class="tiny">MEOW NOTE · 계정 동기화 v8</p></div>';}
 function edit(id){let x=find(id);if(!x)return;stop();page='add';quiz=null;type=x.type;resetRegistration();editId=id;photo=x.photo||'';render();window.scrollTo(0,0);}
 function download(name,body,mime){let a=document.createElement('a'),u=URL.createObjectURL(new Blob([body],{type:mime}));a.href=u;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);}
 function csvCell(x){return '"'+String(x??'').replace(/"/g,'""')+'"';}
-document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b)return;let d=b.dataset;if(d.speakExample){const x=find(d.speakExample);if(x?.exampleEn)speak(x.exampleEn);return;}if(d.speakEntry){const x=find(d.speakEntry);if(x)speak(x.en);return;}if(d.nav){navigate(d.nav);return;}if(d.addMode){setAddMode(d.addMode);return;}if('batchPreview'in d){prepareBatch(registrationRows(addMode==='ocr'?ocrText:bulkText));return;}if('batchAdd'in d){if(batchRows.length>=MAX_BATCH){toast('최대 '+MAX_BATCH+'개까지 등록할 수 있어요.');return;}batchRows.push(makeBatchRow('','',type));renderBatchReview();return;}if(d.batchSelect){batchRows.forEach(r=>r.selected=d.batchSelect==='all');renderBatchReview();return;}if('batchSave'in d){commitBatch();return;}if(d.type){type=d.type;if(page==='add'&&addMode!=='direct'&&!editId){splitMode=addMode==='ocr'?(type==='sentence'?'sentences':'cards'):'lines';batchRows=[];renderAdd();return;}bookPage=0;cover={left:false,right:true};if(page==='add'&&!editId){let f=$('#entry-form');if(f){const v=Object.fromEntries(new FormData(f));render();for(const k of ['en','ko','pron','memo','exampleEn','exampleKo','grammar','posOverride'])if($('#'+k))$('#'+k).value=v[k]??'';return;}}render();return;}if(d.cover){cover[d.cover]=!cover[d.cover];renderBook();return;}if(d.pg){bookPage+=Number(d.pg);renderBook();return;}if(d.edit){edit(d.edit);return;}if(d.delete){let x=find(d.delete);if(x&&confirm('이 표현을 삭제할까요?')){data.entries=data.entries.filter(z=>z.id!==x.id);save();navigate('search');toast('삭제했어요.');}return;}if('clearSearch'in d){query='';renderSearch();return;}if('photoRemove'in d){photo='';$('#photo-preview').innerHTML='';return;}if(d.quiz){startQuiz(d.quiz);return;}if(d.option!==undefined){checkQuiz(d.option);return;}if(d.q&&quiz){let q=quiz,x=qCurrent();if(d.q==='back'){stop();quiz=null;render();return;}if(d.q==='retry'){startQuiz(q.mode,q.miss.map(find).filter(Boolean));return;}if(d.q==='flip'){q.flipped=!q.flipped;renderQuiz();return;}if(d.q==='direction'){q.reverse=!q.reverse;q.flipped=false;renderQuiz();return;}if(d.q==='speak'&&x){speak(x.en);return;}if(d.q==='known'){nextQuiz(true);return;}if(d.q==='miss'){nextQuiz(false);return;}if(d.q==='next'){nextQuiz();return;}if(d.q==='graded'){nextQuiz(q.right);return;}if(d.q==='auto'){if(timer!==null){stop();renderQuiz();}else{timer=setInterval(()=>{if(!quiz||quiz.mode!=='blink'){stop();return;}if(!quiz.flipped){quiz.flipped=true;renderQuiz();}else nextQuiz();},Number(data.settings.interval)*1000);renderQuiz();}return;}}
+document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b)return;let d=b.dataset;if(d.cloud){cloudAction(d);return;}if(d.speakExample){const x=find(d.speakExample);if(x?.exampleEn)speak(x.exampleEn);return;}if(d.speakEntry){const x=find(d.speakEntry);if(x)speak(x.en);return;}if(d.nav){navigate(d.nav);return;}if(d.addMode){setAddMode(d.addMode);return;}if('batchPreview'in d){prepareBatch(registrationRows(addMode==='ocr'?ocrText:bulkText));return;}if('batchAdd'in d){if(batchRows.length>=MAX_BATCH){toast('최대 '+MAX_BATCH+'개까지 등록할 수 있어요.');return;}batchRows.push(makeBatchRow('','',type));renderBatchReview();return;}if(d.batchSelect){batchRows.forEach(r=>r.selected=d.batchSelect==='all');renderBatchReview();return;}if('batchSave'in d){commitBatch();return;}if(d.type){type=d.type;if(page==='add'&&addMode!=='direct'&&!editId){splitMode=addMode==='ocr'?(type==='sentence'?'sentences':'cards'):'lines';batchRows=[];renderAdd();return;}bookPage=0;cover={left:false,right:true};if(page==='add'&&!editId){let f=$('#entry-form');if(f){const v=Object.fromEntries(new FormData(f));render();for(const k of ['en','ko','pron','memo','exampleEn','exampleKo','grammar','posOverride'])if($('#'+k))$('#'+k).value=v[k]??'';return;}}render();return;}if(d.cover){cover[d.cover]=!cover[d.cover];renderBook();return;}if(d.pg){bookPage+=Number(d.pg);renderBook();return;}if(d.edit){edit(d.edit);return;}if(d.delete){let x=find(d.delete);if(x&&confirm('이 표현을 삭제할까요?')){data.entries=data.entries.filter(z=>z.id!==x.id);save();navigate('search');toast('삭제했어요.');}return;}if('clearSearch'in d){query='';renderSearch();return;}if('photoRemove'in d){photo='';$('#photo-preview').innerHTML='';return;}if(d.quiz){startQuiz(d.quiz);return;}if(d.option!==undefined){checkQuiz(d.option);return;}if(d.q&&quiz){let q=quiz,x=qCurrent();if(d.q==='back'){stop();quiz=null;render();return;}if(d.q==='retry'){startQuiz(q.mode,q.miss.map(find).filter(Boolean));return;}if(d.q==='flip'){q.flipped=!q.flipped;renderQuiz();return;}if(d.q==='direction'){q.reverse=!q.reverse;q.flipped=false;renderQuiz();return;}if(d.q==='speak'&&x){speak(x.en);return;}if(d.q==='known'){nextQuiz(true);return;}if(d.q==='miss'){nextQuiz(false);return;}if(d.q==='next'){nextQuiz();return;}if(d.q==='graded'){nextQuiz(q.right);return;}if(d.q==='auto'){if(timer!==null){stop();renderQuiz();}else{timer=setInterval(()=>{if(!quiz||quiz.mode!=='blink'){stop();return;}if(!quiz.flipped){quiz.flipped=true;renderQuiz();}else nextQuiz();},Number(data.settings.interval)*1000);renderQuiz();}return;}}
 if(d.month){let date=new Date(year,month+Number(d.month),1);year=date.getFullYear();month=date.getMonth();selected=dayKey(date);renderCalendar();return;}if(d.date){selected=d.date;renderCalendar();return;}if('posRefresh'in d){const words=entries('word'),known=words.filter(x=>posCodes(x).length).length;toast(known+' / '+words.length+'개 품사를 표시할 수 있어요.');navigate('book');type='word';render();return;}if('backup'in d){download('meow-note-'+today()+'.json',JSON.stringify(data,null,2),'application/json');return;}if('csv'in d){let rows=[['종류','영어','한국어','발음','메모','날짜','암기 완료','예문','예문 해석','문장 구조 분석','동사 구분','품사 설정'],...data.entries.map(x=>[x.type,x.en,x.ko,x.pron,x.memo,x.date,x.done?'Y':'N',x.exampleEn||'',x.exampleKo||'',x.grammar||'',verbFull[normalizeVerb(x.verbType)]||'',storedPos(x)])];download('meow-note-'+today()+'.csv','\ufeff'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n'),'text/csv;charset=utf-8');return;}if('clearSamples'in d&&confirm('예시 표현만 삭제할까요? 직접 등록한 표현은 유지됩니다.')){data.entries=data.entries.filter(x=>!x.sample);save();toast('예시 표현을 삭제했어요.');renderSettings();}});
 document.addEventListener('input',e=>{if(handleBatchEdit(e.target))return;if(e.target.id==='batch-source'){if(addMode==='ocr')ocrText=e.target.value;else bulkText=e.target.value;if(batchRows.length){batchRows=[];renderBatchReview();}return;}if(e.target.id==='search'){query=e.target.value;renderResults();}if(e.target.id==='en')$('#lookup').href=dict(e.target.value);if(['en','ko','exampleEn','grammar','posOverride'].includes(e.target.id)){if($('#pos-hint'))$('#pos-hint').textContent=posHint({en:$('#en').value,ko:$('#ko').value,posOverride:$('#posOverride').value});grammarPreview();}if(e.target.name==='answer'&&quiz)quiz.answer=e.target.value;});
-document.addEventListener('change',async e=>{let t=e.target;if(handleBatchEdit(t))return;if(t.id==='batch-split'){splitMode=t.value;if(batchRows.length){batchRows=[];renderBatchReview();}return;}if(t.id==='batch-file'){await importBatchFile(t.files?.[0]);return;}if(t.id==='ocr-camera'||t.id==='ocr-gallery'){await scanPhoto(t.files?.[0]);return;}if(t.dataset.done){let x=find(t.dataset.done);if(x){x.done=t.checked;if(t.checked)log('review',1);else save();renderBook();}return;}if(t.id==='scope'){scope=t.value;return;}if(t.id==='lang'||t.id==='rate'||t.id==='interval'){data.settings[t.id]=t.id==='lang'?t.value:Number(t.value);save();return;}if(t.id==='photo'&&t.files?.[0]){let f=t.files[0];if(!f.type.startsWith('image/')){toast('이미지 파일을 선택해 주세요.');return;}if(f.size>1.5*1024*1024){toast('1.5MB 이하 이미지를 선택해 주세요.');t.value='';return;}let reader=new FileReader();reader.onload=()=>{photo=String(reader.result);$('#photo-preview').innerHTML='<img class="attached" src="'+esc(photo)+'" alt="첨부 사진"><button type="button" class="quiet" data-photo-remove>사진 삭제</button>';};reader.readAsDataURL(f);return;}if(t.id==='restore'&&t.files?.[0]){try{let obj=JSON.parse(await t.files[0].text());if(!Array.isArray(obj.entries)||!obj.entries.every(x=>typeof x.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(x.id)&&typeof x.en==='string'&&typeof x.ko==='string'&&['word','sentence'].includes(x.type))||!Array.isArray(obj.events))throw Error('invalid');if(!confirm('현재 데이터를 이 백업으로 교체할까요?'))return;data={...data,entries:obj.entries.map(x=>({id:x.id,type:x.type,en:x.en,ko:x.ko,pron:String(x.pron||''),memo:String(x.memo||''),exampleEn:String(x.exampleEn||''),exampleKo:String(x.exampleKo||''),grammar:String(x.grammar||''),posOverride:storedPos(x),verbType:normalizeVerb(x.verbType),date:/^\d{4}-\d{2}-\d{2}$/.test(x.date)?x.date:today(),done:!!x.done,sample:!!x.sample,photo:typeof x.photo==='string'&&/^data:image\/(png|jpeg|webp|gif);base64,/.test(x.photo)?x.photo:''})),events:obj.events.filter(x=>x&&/^\d{4}-\d{2}-\d{2}$/.test(x.date)&&typeof x.kind==='string'&&Number.isFinite(x.count)),settings:{rate:[.65,.85,1].includes(obj.settings?.rate)?obj.settings.rate:.85,lang:obj.settings?.lang==='en-GB'?'en-GB':'en-US',interval:[2,3,5].includes(obj.settings?.interval)?obj.settings.interval:3}};if(save()){toast('복원했어요.');navigate('book');}}catch{toast('올바른 MEOW NOTE 백업 파일을 선택해 주세요.');}}});
+document.addEventListener('change',async e=>{let t=e.target;const actionEpoch=cloudEpoch;if(handleBatchEdit(t))return;if(t.id==='batch-split'){splitMode=t.value;if(batchRows.length){batchRows=[];renderBatchReview();}return;}if(t.id==='batch-file'){await importBatchFile(t.files?.[0]);return;}if(t.id==='ocr-camera'||t.id==='ocr-gallery'){await scanPhoto(t.files?.[0]);return;}if(t.dataset.done){let x=find(t.dataset.done);if(x){x.done=t.checked;if(t.checked)log('review',1);else save();renderBook();}return;}if(t.id==='scope'){scope=t.value;return;}if(t.id==='lang'||t.id==='rate'||t.id==='interval'){data.settings[t.id]=t.id==='lang'?t.value:Number(t.value);save();return;}if(t.id==='photo'&&t.files?.[0]){let f=t.files[0];if(!f.type.startsWith('image/')){toast('이미지 파일을 선택해 주세요.');return;}if(f.size>1.5*1024*1024){toast('1.5MB 이하 이미지를 선택해 주세요.');t.value='';return;}let reader=new FileReader();reader.onload=()=>{if(actionEpoch!==cloudEpoch||!$('#photo-preview'))return;photo=String(reader.result);$('#photo-preview').innerHTML='<img class="attached" src="'+esc(photo)+'" alt="첨부 사진"><button type="button" class="quiet" data-photo-remove>사진 삭제</button>';};reader.readAsDataURL(f);return;}if(t.id==='restore'&&t.files?.[0]){try{let obj=JSON.parse(await t.files[0].text());if(actionEpoch!==cloudEpoch)return;if(!Array.isArray(obj.entries)||!obj.entries.every(x=>typeof x.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(x.id)&&typeof x.en==='string'&&typeof x.ko==='string'&&['word','sentence'].includes(x.type))||!Array.isArray(obj.events))throw Error('invalid');if(!confirm('현재 데이터를 이 백업으로 교체할까요?'))return;data={...data,entries:obj.entries.map(x=>({id:x.id,type:x.type,en:x.en,ko:x.ko,pron:String(x.pron||''),memo:String(x.memo||''),exampleEn:String(x.exampleEn||''),exampleKo:String(x.exampleKo||''),grammar:String(x.grammar||''),posOverride:storedPos(x),verbType:normalizeVerb(x.verbType),date:/^\d{4}-\d{2}-\d{2}$/.test(x.date)?x.date:today(),done:!!x.done,sample:!!x.sample,photo:typeof x.photo==='string'&&/^data:image\/(png|jpeg|webp|gif);base64,/.test(x.photo)?x.photo:''})),events:obj.events.filter(x=>x&&/^\d{4}-\d{2}-\d{2}$/.test(x.date)&&typeof x.kind==='string'&&Number.isFinite(x.count)),settings:{rate:[.65,.85,1].includes(obj.settings?.rate)?obj.settings.rate:.85,lang:obj.settings?.lang==='en-GB'?'en-GB':'en-US',interval:[2,3,5].includes(obj.settings?.interval)?obj.settings.interval:3}};if(save()){toast('복원했어요.');navigate('book');}}catch{toast('올바른 MEOW NOTE 백업 파일을 선택해 주세요.');}}});
 document.addEventListener('submit',e=>{if(e.target.id==='quiz-form'){e.preventDefault();if(quiz?.answer.trim())checkQuiz(quiz.answer.trim());return;}if(e.target.id!=='entry-form')return;e.preventDefault();let f=Object.fromEntries(new FormData(e.target)),en=String(f.en).trim(),ko=String(f.ko).trim();if(!en||!ko)return;let x=editId?find(editId):null;let next={id:x?.id??uid(),type,en,ko,pron:String(f.pron||'').trim(),memo:String(f.memo||'').trim(),exampleEn:type==='word'?String(f.exampleEn||'').trim():'',exampleKo:type==='word'?String(f.exampleKo||'').trim():'',grammar:String(f.grammar||'').trim(),posOverride:type==='word'?normalizePos(f.posOverride):'auto',verbType:'',photo,date:x?.date??today(),done:x?.done??false,sample:false};if(x)data.entries=data.entries.map(z=>z.id===x.id?next:z);else data.entries.push(next);if(!save()){return;}bookPage=Math.max(0,Math.ceil(entries().length/(type==='word'?8:1))-1);cover={left:false,right:false};navigate('book');toast(x?'수정 내용을 저장했어요.':'수첩에 기록했어요!');});
 for(const x of data.entries)if(x.sample&&x.type==='sentence'&&x.grammar===undefined&&DEMO_GRAMMAR[x.en])x.grammar=DEMO_GRAMMAR[x.en];
-installRegistrationStyles();installExampleStyles();save();render();
+installRegistrationStyles();installExampleStyles();save();render();cloudInstall();cloudInit();
 })();
