@@ -298,16 +298,43 @@ function grammarLine(line,previous=''){
  if(m)return {role:canonicalGrammarRole(m[2]),phrase:m[1],verbKind:explicitVerbRole(m[2])};
  return null;
 }
+/* Match complete text spans; do not strip leading digits or currency signs. */
+function grammarSpanIndex(sentence,phrase){
+ const token=/[\p{L}\p{N}_]/u,digit=/\p{N}/u,numberJoin=/[.,:/\-–—]/u,currency=/\p{Sc}/u;
+ function find(p,endOnly=false){
+   if(!p)return -1;
+   for(let at=sentence.indexOf(p);at!==-1;at=sentence.indexOf(p,at+1)){
+     const end=at+p.length,before=sentence[at-1]||'',after=sentence[end]||'';
+     if(endOnly&&end!==sentence.length)continue;
+     if(token.test(p[0])&&token.test(before)||token.test(p.at(-1))&&token.test(after))continue;
+     // A numeral must not match just one component of a decimal, range, date,
+     // time or currency amount, or a longer digit sequence.
+     if(digit.test(p[0])&&(currency.test(before)||numberJoin.test(before)&&(digit.test(sentence[at-2]||'')||before==='-'||before==='–')))continue;
+     if(digit.test(p.at(-1))&&((numberJoin.test(after)&&digit.test(sentence[end+1]||''))||after==='%'))continue;
+     if(numberJoin.test(p[0])&&digit.test(p[1]||'')&&digit.test(before)||numberJoin.test(p.at(-1))&&digit.test(p.at(-2)||'')&&digit.test(after))continue;
+     return at;
+   }
+   return -1;
+ }
+ const exact=find(phrase);
+ if(exact!==-1)return exact;
+ // Accept a final punctuation mark in the analysis when the saved sentence
+ // omits that mark, but only when the phrase reaches the sentence end.
+ const plain=phrase.replace(/[.!?]+$/,'');
+ return plain!==phrase?find(plain,true):-1;
+}
 function grammarParts(x){
  const source=String(x?.grammar||''), sentence=x?.type==='sentence'?x.en:x?.exampleEn;
  if(!source||!sentence)return [];
  const norm=s=>String(s).toLowerCase().replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim();
  const sent=norm(sentence);
- const out=[],seen=new Set();
+ const out=[],seen=new Set(),locations=new Map();
  function add(role,phrase,verbKind){
-   phrase=String(phrase||'').trim().replace(/^[-•▪●\s]+|[;|\s]+$/g,'').replace(/^["“]|["”]$/g,'');
-   const p=norm(phrase);if(!GRAMMAR_ROLES.includes(role)||!/[a-z]/i.test(p)||!sent.includes(p)||!sent.split(/\s+/).some((_,i,a)=>a.slice(i).join(' ').replace(/^[^a-z]+/,'').startsWith(p)&&(a.slice(i).join(' ').replace(/^[^a-z]+/,'').length===p.length||/[^a-z]/.test(a.slice(i).join(' ').replace(/^[^a-z]+/,'')[p.length])))||seen.has(p))return;
-   seen.add(p);out.push({role,phrase,...(verbKind?{verbKind}:{})});
+   phrase=String(phrase||'').trim().replace(/^(?:(?:[-–—]\s+|[•▪●]\s*)+)|[;|\s]+$/g,'').replace(/^["“]|["”]$/g,'');
+   const p=norm(phrase);
+   if(!GRAMMAR_ROLES.includes(role)||!/[\p{L}\p{N}]/u.test(p)||seen.has(p))return;
+   const at=grammarSpanIndex(sent,p);if(at<0)return;
+   seen.add(p);locations.set(p,at);out.push({role,phrase,...(verbKind?{verbKind}:{})});
  }
  const rows=normalizeTransparentRoles(source).split(/[\n;|]+/).map(s=>s.trim()).filter(Boolean);
  for(let i=0;i<rows.length;i++){
@@ -315,7 +342,7 @@ function grammarParts(x){
    if(parsed)add(parsed.role,parsed.phrase,parsed.verbKind);
  }
  const voice=grammarVoice(source),verbs=out.filter(p=>p.role==='동사');if(voice==='수동태'&&verbs.length===1)verbs[0].voiceKind=voice;
- return out.sort((a,b)=>sent.indexOf(norm(a.phrase))-sent.indexOf(norm(b.phrase)));
+ return out.sort((a,b)=>locations.get(norm(a.phrase))-locations.get(norm(b.phrase)));
 }
 function grammarChips(parts){return '<div class="grammar-chips">'+parts.map(p=>'<span class="grammar-chip role-'+grammarRoleCode(p.role)+'"><b>'+esc(p.phrase)+'</b><small>'+p.role+(p.role==='동사'&&p.voiceKind==='수동태'?' · 수동태':'')+'</small></span>').join('')+'</div>';}
 function grammarPanel(x,hideable=false){
@@ -572,7 +599,7 @@ function parseSentenceScreenshotCards(source){
  const lines=String(source||'').replace(/\r/g,'').split('\n').map(s=>s.trim()).filter(Boolean);
  const rows=[];let ko='',form='',voice='',parts=[],previous='',answer=false;
  const hangul=s=>/[가-힣]/.test(s);
- const english=s=>/[A-Za-z]/.test(s)&&!hangul(s)&&!/^\W*(?:V\d|[0-9]+)\W*$/i.test(s);
+ const english=s=>/[A-Za-z0-9]/.test(s)&&!hangul(s)&&!/^\W*V\d\W*$/i.test(s);
  function flush(){
    if(ko&&parts.length>=2&&parts.some(p=>p.role==='주어')&&parts.some(p=>p.role==='동사')){
      const en=parts.map(p=>p.phrase).join(' ').replace(/\s+([.,!?;:])/g,'$1');
